@@ -3,6 +3,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { CodeReadConfig } from '../config.js'
 import { assertInput } from '../errors.js'
 import { capUtf8 } from '../render.js'
+import { directToolExecution, type ToolExecutionScope } from '../services/tool-generation.js'
 import { ownerId, resolveWorkspaceFile } from '../services/workspace-authority.js'
 import type { ObservationStore } from './observations.js'
 import { readStableFile } from './text-document.js'
@@ -49,8 +50,9 @@ export function applyCodeReadTool(
   config: CodeReadConfig,
   inlineMaxBytes: number,
   observations: ObservationStore,
-): void {
-  ctx.effect(() => ctx.tools.register(defineTool({
+  execution: ToolExecutionScope = directToolExecution,
+): () => Promise<void> {
+  return ctx.effect(() => ctx.tools.register(defineTool({
     name: 'code_read',
     description: 'Read a bounded UTF-8 code range and return an exact-byte version token required by edit_ranges.',
     parameters: {
@@ -85,7 +87,8 @@ export function applyCodeReadTool(
       render: (_args, value) => [{ type: 'text', text: boundedRender(value, inlineMaxBytes) }],
     },
     isConcurrencySafe: () => true,
-    async execute(args, exec) {
+    execute(args, exec) {
+      return execution.run(exec, async exec => {
       assertKnownKeys(args as Record<string, unknown>, ['file', 'offset', 'limit'])
       assertInput(args.file.length > 0, 'file must be non-empty')
       const offset = positiveInteger(args.offset, 1, 'offset', Number.MAX_SAFE_INTEGER)
@@ -121,6 +124,7 @@ export function applyCodeReadTool(
         lines: selected,
         truncated: offset > 1 || endLine < stable.document.lines.length,
       }
+      })
     },
   })), 'dsh-coding-tools.tool.code-read')
 }

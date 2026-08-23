@@ -4,6 +4,7 @@ import { approveEscalation, escalationHintMarker, sandboxDenialMarker, validateE
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { CodeReadConfig, VersionedEditConfig } from '../config.js'
 import { assertInput, fail, throwIfAborted } from '../errors.js'
+import { directToolExecution, type ToolExecutionScope } from '../services/tool-generation.js'
 import { ownerId, resolveWorkspaceFile, revalidateWorkspaceTarget } from '../services/workspace-authority.js'
 import type { ObservationStore } from './observations.js'
 import { applyPreparedEdits, changedByteCount, formatOperationDiff, prepareRangeEdits, type RangeEdit } from './range-edits.js'
@@ -92,8 +93,9 @@ export function applyEditRangesTool(
   observations: ObservationStore,
   diagnosticsAfterWrite?: DiagnosticsAfterWrite,
   approvalRequired = true,
-): void {
-  ctx.effect(() => ctx.tools.register(defineTool({
+  execution: ToolExecutionScope = directToolExecution,
+): () => Promise<void> {
+  return ctx.effect(() => ctx.tools.register(defineTool({
     name: 'edit_ranges',
     description: `Apply exact-version, non-overlapping line operations only to source observed by code_read. ${approvalRequired ? 'Requires one-shot approval.' : 'Operator configured writes without approval.'}`,
     parameters: {
@@ -191,7 +193,8 @@ export function applyEditRangesTool(
         ].join('\n'),
       }],
     },
-    async execute(args, exec) {
+    execute(args, exec) {
+      return execution.run(exec, async exec => {
       assertKnownKeys(args as Record<string, unknown>, [
         'file', 'version', 'edits', ...(ctx.fs.sandboxMode === undefined ? [] : ['sandbox_permissions', 'justification']),
       ])
@@ -244,6 +247,7 @@ export function applyEditRangesTool(
       }
       const newText = Buffer.from(intendedBytes).toString('utf8')
       const intendedVersion = digestBytes(intendedBytes)
+      throwIfAborted(exec.signal)
       const outcome = await ctx.fs.writeText(current.target, newText, intent, exec.signal, sandboxPolicy)
       let landedVersion: string | undefined
       let landedText: string | undefined
@@ -315,6 +319,7 @@ export function applyEditRangesTool(
         ...(spill === undefined ? {} : { diffLocator: spill.locator, diffRetrievalHint: spill.retrievalHint }),
         ...(diagnostics === undefined ? {} : { diagnostics }),
       }
+      }, { preserveResultAfterAbort: true })
     },
   })), 'dsh-coding-tools.tool.edit-ranges')
 }

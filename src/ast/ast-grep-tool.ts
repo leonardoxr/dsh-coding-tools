@@ -5,10 +5,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import { defineTool, type JsonValue } from '@deepseek-ai/dsh-tools'
 import type { AstConfig } from '../config.js'
-import { assertInput, CodingToolError, fail } from '../errors.js'
+import { assertInput, CodingToolError, fail, throwIfAborted } from '../errors.js'
 import { CursorStore } from '../pagination/cursor-store.js'
 import { capUtf8 } from '../render.js'
 import { approveReadOnlyProcess } from '../services/process-authority.js'
+import { directToolExecution, type ToolExecutionScope, type ToolLifecycleSink } from '../services/tool-generation.js'
 import { ownerId, resolveWorkspaceFile } from '../services/workspace-authority.js'
 import { readStableFile } from '../edit/text-document.js'
 
@@ -158,11 +159,13 @@ export function applyAstGrepTool(
   cursorTtlMs: number,
   maxCursors: number,
   approvalRequired = true,
+  execution: ToolExecutionScope = directToolExecution,
+  mount?: ToolLifecycleSink,
 ): () => Promise<void> {
   const cursors = new CursorStore<AstMatch, AstMetadata>(cursorTtlMs, maxCursors, Math.min(config.maxOutputBytes * 4, 64 * 1024 * 1024), config.maxTotalMatches)
   const lifecycle = new AbortController()
   const active = new Set<ReturnType<typeof ctx.subprocess.spawn>>()
-  ctx.effect(() => ctx.tools.register(defineTool({
+  const disposeRegistration = ctx.effect(() => ctx.tools.register(defineTool({
     name: 'ast_grep',
     description: `Search one exact workspace file snapshot with pinned ast-grep over stdin under ${approvalRequired ? 'one-shot approval and ' : ''}read-only confinement. Directory scans fail closed until DSH exposes atomic read confinement.`,
     parameters: {
@@ -204,7 +207,8 @@ export function applyAstGrepTool(
       },
       render: (_args, value) => [{ type: 'text', text: boundedRender(value, inlineMaxBytes) }],
     },
-    async execute(args, exec) {
+    execute(args, exec) {
+      return execution.run(exec, async exec => {
       assertKnownKeys(args as Record<string, unknown>, ['pattern', 'paths', 'language', 'limit', 'cursor', 'strictness'])
       assertInput(args.pattern.length > 0 && Buffer.byteLength(args.pattern, 'utf8') <= 16_384, 'pattern must be 1-16384 UTF-8 bytes')
       const paths = args.paths
@@ -248,6 +252,7 @@ export function applyAstGrepTool(
       })
       const timeoutSignal = AbortSignal.timeout(plan.timeoutMs)
       const signal = AbortSignal.any([exec.signal, timeoutSignal, lifecycle.signal])
+      throwIfAborted(signal)
       const handle = ctx.subprocess.spawn({
         argv: plan.argv,
         cwd: plan.cwd,
@@ -279,6 +284,10 @@ export function applyAstGrepTool(
         const exited = await terminateAndConfirm(handle)
         if (exited) active.delete(handle)
         if (!exited) throw new CodingToolError('ast-grep process tree did not quiesce after forced termination', 'CODING_PROCESS_FAILED', { cause })
+        if (timeoutSignal.aborted && !exec.signal.aborted && !lifecycle.signal.aborted) {
+          fail(`ast-grep exceeded ${plan.timeoutMs} ms`, 'CODING_LIMIT_EXCEEDED')
+        }
+        if (exec.signal.aborted || lifecycle.signal.aborted) fail('ast_grep cancelled', 'CODING_CANCELLED')
         throw new CodingToolError('ast-grep failed to execute', 'CODING_PROCESS_FAILED', { cause })
       }
       if (timeoutSignal.aborted && !exec.signal.aborted) fail(`ast-grep exceeded ${plan.timeoutMs} ms`, 'CODING_LIMIT_EXCEEDED')
@@ -316,9 +325,10 @@ export function applyAstGrepTool(
       }
       const page = cursors.firstPage(owner, query, matches, metadata, limit)
       return { matches: page.items, ...page.metadata, ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }) }
+      })
     },
   })), 'dsh-coding-tools.tool.ast-grep')
-  return async () => {
+  const disposeResources = async () => {
     cursors.clear()
     lifecycle.abort()
     const handles = [...active]
@@ -327,5 +337,11 @@ export function applyAstGrepTool(
     for (const result of results) if (result.exited) active.delete(result.handle)
     const failed = results.filter(result => !result.exited)
     if (failed.length > 0) throw new AggregateError(failed.map(() => new Error('ast-grep process did not exit')), 'ast-grep process cleanup failed')
+  }
+  mount?.registration(disposeRegistration)
+  mount?.resource(disposeResources)
+  return async () => {
+    await disposeRegistration()
+    await disposeResources()
   }
 }

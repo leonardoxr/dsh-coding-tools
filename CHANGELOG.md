@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5 - 2026-08-23
+
+- Apply availability and approval Settings live without restarting DSH Web.
+- Replace all enabled tools as one guarded generation, unregister disabled definitions immediately, cancel and drain in-flight calls, and terminate AST/LSP resources before activation.
+- Invalidate old cursors and code-read observations on every live reconfiguration, and fail closed after activation failure until a later valid commit succeeds.
+- Add adversarial coverage for rapid commits, unload races, partial registration failures, and generation cancellation.
+
 ## 0.1.4 - 2026-08-23
 
 - Add independent, restart-applied Settings controls for edit and process-start approval prompts; both remain enabled by default.

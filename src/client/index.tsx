@@ -163,7 +163,7 @@ export function CodingToolsSettingsCard({ scope }: CardProps): JSX.Element | nul
       </button>
       {open ? (
         <div className="dct-body">
-          <p className="dct-notice">Saved coding-tool settings apply after DSH Web restarts.</p>
+          <p className="dct-notice">Saved changes apply live. Reconfiguration cancels reads and queries, drains committed edits, and invalidates cursors and code_read version tokens.</p>
           {visible === undefined ? (
             <p className="dct-status">Loading coding-tools settings…</p>
           ) : (

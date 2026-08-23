@@ -15,12 +15,13 @@ vi.mock('../src/ast/ast-grep-tool.js', () => ({
 }))
 
 vi.mock('../src/edit/code-read-tool.js', () => ({
-  applyCodeReadTool: () => undefined,
+  applyCodeReadTool: () => async () => undefined,
 }))
 
 vi.mock('../src/edit/edit-ranges-tool.js', () => ({
   applyEditRangesTool: (...args: unknown[]) => {
     captures.editApproval = args[6] as boolean
+    return async () => undefined
   },
 }))
 
@@ -42,18 +43,19 @@ vi.mock('../src/lsp/lsp-tool.js', () => ({
 import { Config, apply } from '../src/index.js'
 
 describe('approval Settings lifecycle wiring', () => {
-  it('passes the resolved opt-out to edits, AST, and LSP startup', () => {
+  it('passes the resolved opt-out to edits, AST, and LSP startup', async () => {
     const base = Config({})
     const selected = Config({
       approvals: { editRanges: false, processStart: false },
     })
     const ctx = {
       fs: { sandboxMode: 'workspace-write' },
-      settings: { register: () => ({ get: () => selected }) },
+      settings: { register: () => ({ get: () => selected, watch: () => () => {} }) },
+      tools: { guard: () => () => {} },
       effect(callback: () => unknown) { return callback() },
     } as unknown as Context
 
-    apply(ctx, base)
+    await apply(ctx, base)
 
     expect(captures).toEqual({
       astApproval: false,

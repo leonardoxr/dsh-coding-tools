@@ -13,10 +13,11 @@ describe('Cordis lifecycle ownership', () => {
       settings: {
         register(ns: string, _schema: unknown, options: { base: unknown; applies?: string }) {
           settingsRegistrations.push({ ns, applies: options.applies })
-          return { get: () => options.base }
+          return { get: () => options.base, watch: () => () => {} }
         },
       },
       tools: {
+        guard: () => () => {},
         register(definition: { name: string }) {
           if (active.has(definition.name)) throw new Error('duplicate ' + definition.name)
           active.add(definition.name)
@@ -32,18 +33,18 @@ describe('Cordis lifecycle ownership', () => {
     } as unknown as Context
 
     const mount = () => apply(ctx, Config({}))
-    mount()
+    await mount()
     expect([...active].sort()).toEqual(['ast_grep', 'code_read', 'edit_ranges', 'lsp'])
-    expect(settingsRegistrations[0]).toEqual({ ns: 'coding-tools', applies: 'restart' })
+    expect(settingsRegistrations[0]).toEqual({ ns: 'coding-tools', applies: 'live' })
     await Promise.allSettled(cleanups.splice(0).reverse().map(async cleanup => cleanup()))
     expect(active.size).toBe(0)
-    mount()
+    await mount()
     expect(names).toHaveLength(8)
     await Promise.allSettled(cleanups.splice(0).reverse().map(async cleanup => cleanup()))
     expect(active.size).toBe(0)
   })
 
-  it('mounts only tools enabled by the resolved Settings UI section', () => {
+  it('mounts only tools enabled by the resolved Settings UI section', async () => {
     const active = new Set<string>()
     const base = Config({})
     const selected = {
@@ -54,11 +55,11 @@ describe('Cordis lifecycle ownership', () => {
     }
     const ctx = {
       fs: { sandboxMode: 'read-only' },
-      settings: { register: () => ({ get: () => selected }) },
-      tools: { register(definition: { name: string }) { active.add(definition.name); return () => active.delete(definition.name) } },
+      settings: { register: () => ({ get: () => selected, watch: () => () => {} }) },
+      tools: { guard: () => () => {}, register(definition: { name: string }) { active.add(definition.name); return () => active.delete(definition.name) } },
       effect(callback: () => unknown) { return callback() },
     } as unknown as Context
-    apply(ctx, base)
+    await apply(ctx, base)
     expect([...active]).toEqual(['code_read'])
   })
 })

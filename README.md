@@ -33,7 +33,7 @@ For a published or Git install, pin a release or commit instead of a floating br
 
 ## Configuration
 
-An expandable **Coding tools** card appears in **Settings → Plugins → Plugin configuration**. It provides switches for `code_read`, `edit_ranges`, `ast_grep`, and `lsp`, plus separate **Require edit approval** and **Require process-start approval** controls. Approval prompts default on. Advanced limits and language-server plans remain profile configuration. Saved settings persist in DSH's user layer and deliberately apply after restart so policy, registration, and process ownership change at a clean lifecycle boundary.
+An expandable **Coding tools** card appears in **Settings → Plugins → Plugin configuration**. It provides switches for `code_read`, `edit_ranges`, `ast_grep`, and `lsp`, plus separate **Require edit approval** and **Require process-start approval** controls. Approval prompts default on. Advanced limits and language-server plans remain profile configuration. Saved settings persist in DSH's user layer and apply live: disabled tools are unregistered, enabled tools are registered, and process-backed resources are stopped or recreated without restarting DSH Web. Reconfiguration cancels in-flight reads and queries, drains edits that may already have committed, and invalidates existing cursors and `code_read` version tokens.
 
 Profile patch layers can replace the inserted row with explicit base configuration:
 

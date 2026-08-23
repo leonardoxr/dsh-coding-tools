@@ -5,6 +5,7 @@ import type { CodeReadConfig, LspConfig } from '../config.js'
 import { assertInput, fail } from '../errors.js'
 import { CursorStore } from '../pagination/cursor-store.js'
 import { capUtf8 } from '../render.js'
+import { directToolExecution, type ToolExecutionScope, type ToolLifecycleSink } from '../services/tool-generation.js'
 import { ownerId, resolveWorkspaceEntry, resolveWorkspaceFile } from '../services/workspace-authority.js'
 import type { LspItem, LspManager } from './lsp-manager.js'
 
@@ -63,11 +64,13 @@ export function applyLspTool(
   cursorTtlMs: number,
   maxCursors: number,
   manager: LspManager,
-): () => void {
+  execution: ToolExecutionScope = directToolExecution,
+  mount?: ToolLifecycleSink,
+): () => Promise<void> {
   const cursors = new CursorStore<LspItem, LspMetadata>(cursorTtlMs, maxCursors, Math.min(config.maxFrameBytes * 4, 64 * 1024 * 1024), config.maxItems)
-  ctx.effect(() => ctx.tools.register(defineTool({
+  const disposeRegistration = ctx.effect(() => ctx.tools.register(defineTool({
     name: 'lsp',
-    description: 'Query an operator-configured persistent language server in read-only mode. Process startup requires one-shot approval.',
+    description: 'Query an operator-configured persistent language server in read-only mode. Process startup follows the coding-tools approval policy.',
     parameters: {
       action: { type: 'string', required: true, enum: ['hover', 'definition', 'references', 'symbols', 'diagnostics'] },
       file: { type: 'string', description: 'Workspace file. Optional only for workspace symbols.' },
@@ -113,7 +116,8 @@ export function applyLspTool(
       },
       render: (_args, value) => [{ type: 'text', text: boundedRender(value, inlineMaxBytes) }],
     },
-    async execute(args, exec) {
+    execute(args, exec) {
+      return execution.run(exec, async exec => {
       const action = args.action as LspAction
       assertInput(['hover', 'definition', 'references', 'symbols', 'diagnostics'].includes(action), 'unsupported LSP action')
       const shared = ['action', 'profile', 'limit', 'cursor']
@@ -207,7 +211,14 @@ export function applyLspTool(
       }
       const page = cursors.firstPage(owner, query, items, metadata, limit)
       return { ...page.metadata, items: page.items, ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }) }
+      })
     },
   })), 'dsh-coding-tools.tool.lsp')
-  return () => cursors.clear()
+  const disposeResources = async () => cursors.clear()
+  mount?.registration(disposeRegistration)
+  mount?.resource(disposeResources)
+  return async () => {
+    await disposeRegistration()
+    await disposeResources()
+  }
 }

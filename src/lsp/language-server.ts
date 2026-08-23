@@ -362,7 +362,7 @@ export class LanguageServer {
   private async initialize(signal: AbortSignal): Promise<void> {
     await this.rpc.request('initialize', {
       processId: null,
-      clientInfo: { name: 'dsh-coding-tools', version: '0.1.4' },
+      clientInfo: { name: 'dsh-coding-tools', version: '0.1.5' },
       rootUri: this.rootUri,
       workspaceFolders: [{ uri: this.rootUri, name: 'workspace' }],
       initializationOptions: this.serverConfig.initializationOptions ?? null,
