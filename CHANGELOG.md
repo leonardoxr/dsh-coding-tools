@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3 - 2026-08-23
+
+- Fence UI drafts to the Settings revision they were staged from.
+- Rebuild every dependency-ordered nested write from the latest snapshot, preserving unrelated concurrent changes and aborting on availability drift.
+
 ## 0.1.2 - 2026-08-23
 
 - Add the missing browser bundle and `settings.plugin.item` contribution so the Coding tools card is actually visible under Settings → Plugins → Plugin configuration.

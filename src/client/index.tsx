@@ -4,9 +4,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
 import {
   availabilityEquals,
-  buildAvailabilityWritePlan,
   decodeCodingToolsSettings,
   readAvailability,
+  saveAvailability,
   stageAvailability,
   type AvailabilityKey,
   type CodingToolsSettings,
@@ -18,6 +18,11 @@ export const inject = ['slots', 'settingsScope']
 
 interface CardProps {
   scope: SettingsScope<CodingToolsSettings>
+}
+
+interface AvailabilityDraft {
+  value: ToolAvailability
+  revision: number
 }
 
 interface ToggleSpec {
@@ -87,22 +92,24 @@ export function CodingToolsSettingsCard({ scope }: CardProps): JSX.Element | nul
   const getSnapshot = useCallback(() => scope.getSnapshot(), [scope])
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   const [open, setOpen] = useState(false)
-  const [draft, setDraft] = useState<ToolAvailability | null>(null)
+  const [draft, setDraft] = useState<AvailabilityDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   if (snapshot.status === 'unavailable') return null
   const settings = snapshot.value
   const current = settings === undefined ? undefined : readAvailability(settings)
-  const visible = draft ?? current
-  const dirty = draft !== null && current !== undefined && !availabilityEquals(draft, current)
-  const disabled = !snapshot.writable || saving || visible === undefined
+  const visible = draft?.value ?? current
+  const dirty = draft !== null
+  const disabled = !snapshot.writable || saving || visible === undefined || snapshot.revision === undefined
 
   const toggle = (key: AvailabilityKey): void => {
-    if (visible === undefined || disabled) return
+    if (visible === undefined || disabled || snapshot.revision === undefined) return
     setError(null)
     const next = stageAvailability(visible, key, !visible[key])
-    setDraft(current !== undefined && availabilityEquals(next, current) ? null : next)
+    setDraft(current !== undefined && availabilityEquals(next, current)
+      ? null
+      : { value: next, revision: draft?.revision ?? snapshot.revision })
   }
 
   const discard = (): void => {
@@ -115,9 +122,7 @@ export function CodingToolsSettingsCard({ scope }: CardProps): JSX.Element | nul
     setSaving(true)
     setError(null)
     try {
-      for (const write of buildAvailabilityWritePlan(settings, draft)) {
-        await scope.set(write.field, write.value)
-      }
+      await saveAvailability(scope, draft.value, draft.revision)
       setDraft(null)
     } catch (cause) {
       setError(messageOf(cause))

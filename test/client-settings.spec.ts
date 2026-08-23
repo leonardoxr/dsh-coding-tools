@@ -5,7 +5,9 @@ import {
   buildAvailabilityWritePlan,
   decodeCodingToolsSettings,
   readAvailability,
+  saveAvailability,
   stageAvailability,
+  type AvailabilitySettingsScope,
   type CodingToolsSettings,
 } from '../src/client/availability.js'
 
@@ -129,5 +131,61 @@ describe('client coding-tools settings card', () => {
       { field: 'ast', value: { grepEnabled: false, maxMatches: 500 } },
       { field: 'lsp', value: { enabled: false, servers: {} } },
     ])
+  })
+
+  it('rebuilds later nested writes from the latest Settings snapshot', async () => {
+    let value = settings()
+    let revision = 7
+    const fields: string[] = []
+    const scope: AvailabilitySettingsScope = {
+      getSnapshot: () => ({ status: 'ready', value, revision }),
+      set: async (field, next) => {
+        fields.push(field)
+        value = { ...value, [field]: next as CodingToolsSettings[keyof CodingToolsSettings] }
+        revision += 1
+        if (field === 'versionedEdit') {
+          value = { ...value, codeRead: { ...value.codeRead, maxLines: 9_999 } }
+          revision += 1
+        }
+      },
+    }
+
+    const target = stageAvailability(readAvailability(value), 'codeRead', false)
+    await saveAvailability(scope, target, 7)
+    expect(fields).toEqual(['versionedEdit', 'codeRead'])
+    expect(value.codeRead).toMatchObject({ enabled: false, maxLines: 9_999 })
+  })
+
+  it('rejects a stale draft before writing', async () => {
+    let writes = 0
+    const value = settings()
+    const scope: AvailabilitySettingsScope = {
+      getSnapshot: () => ({ status: 'ready', value, revision: 4 }),
+      set: async () => { writes += 1 },
+    }
+    const target = stageAvailability(readAvailability(value), 'lsp', false)
+    await expect(saveAvailability(scope, target, 3)).rejects.toThrow('changed while editing')
+    expect(writes).toBe(0)
+  })
+
+  it('aborts when availability drifts between dependency-ordered writes', async () => {
+    let value = settings()
+    let revision = 11
+    const scope: AvailabilitySettingsScope = {
+      getSnapshot: () => ({ status: 'ready', value, revision }),
+      set: async (field, next) => {
+        value = { ...value, [field]: next as CodingToolsSettings[keyof CodingToolsSettings] }
+        revision += 1
+        if (field === 'versionedEdit') {
+          value = { ...value, ast: { ...value.ast, grepEnabled: false } }
+          revision += 1
+        }
+      },
+    }
+
+    const target = stageAvailability(readAvailability(value), 'codeRead', false)
+    await expect(saveAvailability(scope, target, 11)).rejects.toThrow('changed while saving')
+    expect(value.codeRead.enabled).toBe(true)
+    expect(value.versionedEdit.enabled).toBe(false)
   })
 })
