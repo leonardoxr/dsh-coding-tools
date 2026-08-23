@@ -1,6 +1,6 @@
 # dsh-coding-tools
 
-This directory is an independent Git repository for a host-only DeepSeek Harness plugin.
+This directory is an independent Git repository for a DeepSeek Harness host plugin with a narrowly scoped browser settings card.
 
 ## Rules
 

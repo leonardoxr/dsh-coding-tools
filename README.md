@@ -33,7 +33,7 @@ For a published or Git install, pin a release or commit instead of a floating br
 
 ## Configuration
 
-The complete validated configuration appears in **Settings → Plugins → coding-tools**. Use `codeRead.enabled`, `versionedEdit.enabled`, `ast.grepEnabled`, and `lsp.enabled` to choose which model-facing tools are available. Settings are persisted in DSH's user layer and deliberately apply after restart so tool registration and process ownership change at a clean lifecycle boundary.
+An expandable **Coding tools** card appears in **Settings → Plugins → Plugin configuration**. It provides switches for `code_read`, `edit_ranges`, `ast_grep`, and `lsp`; advanced limits and language-server plans remain profile configuration. Saved availability settings persist in DSH's user layer and deliberately apply after restart so tool registration and process ownership change at a clean lifecycle boundary.
 
 Profile patch layers can replace the inserted row with explicit base configuration:
 

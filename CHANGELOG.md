@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2 - 2026-08-23
+
+- Add the missing browser bundle and `settings.plugin.item` contribution so the Coding tools card is actually visible under Settings → Plugins → Plugin configuration.
+- Add staged, revision-fenced availability switches with dependency-safe ordering for code_read, edit_ranges, ast_grep, and lsp.
+- Clarify that advanced limits and language-server plans remain profile configuration.
+
 ## 0.1.1 - 2026-08-23
 
 - Expose the complete validated plugin configuration in Settings → Plugins → coding-tools.
