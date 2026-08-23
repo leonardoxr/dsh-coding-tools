@@ -157,13 +157,14 @@ export function applyAstGrepTool(
   inlineMaxBytes: number,
   cursorTtlMs: number,
   maxCursors: number,
+  approvalRequired = true,
 ): () => Promise<void> {
   const cursors = new CursorStore<AstMatch, AstMetadata>(cursorTtlMs, maxCursors, Math.min(config.maxOutputBytes * 4, 64 * 1024 * 1024), config.maxTotalMatches)
   const lifecycle = new AbortController()
   const active = new Set<ReturnType<typeof ctx.subprocess.spawn>>()
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'ast_grep',
-    description: 'Search one exact workspace file snapshot with pinned ast-grep over stdin under one-shot approval and read-only confinement. Directory scans fail closed until DSH exposes atomic read confinement.' ,
+    description: `Search one exact workspace file snapshot with pinned ast-grep over stdin under ${approvalRequired ? 'one-shot approval and ' : ''}read-only confinement. Directory scans fail closed until DSH exposes atomic read confinement.`,
     parameters: {
       pattern: { type: 'string', required: true },
       paths: { type: 'array', required: true, items: { type: 'string' }, description: 'Exactly one regular workspace file; symlinks and directories are rejected.' },
@@ -243,6 +244,7 @@ export function applyAstGrepTool(
         reason: `Search the provider-read immutable snapshot of ${resolved.displayPath} (${stable.bytes.byteLength} bytes) with pinned structural pattern matching.`,
         timeoutMs: config.timeoutMs,
         maxOutputBytes: config.maxOutputBytes,
+        approvalRequired,
       })
       const timeoutSignal = AbortSignal.timeout(plan.timeoutMs)
       const signal = AbortSignal.any([exec.signal, timeoutSignal, lifecycle.signal])

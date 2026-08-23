@@ -69,7 +69,7 @@ export function isFreshDiagnosticSnapshot(snapshot: DiagnosticSnapshot | undefin
 export function readOnlyServerRequest(method: string, rootUri: string): unknown {
   switch (method) {
     case 'workspace/applyEdit':
-      return { applied: false, failureReason: 'dsh-coding-tools is read-only; use edit_ranges with exact-version approval' }
+      return { applied: false, failureReason: 'dsh-coding-tools LSP is read-only; use edit_ranges with exact-version safeguards' }
     case 'workspace/configuration':
       return []
     case 'workspace/workspaceFolders':
@@ -144,6 +144,7 @@ export class LanguageServer {
     root: FsTarget
     serverConfig: LspServerConfig
     config: LspConfig
+    approvalRequired: boolean
     lifecycleSignal: AbortSignal
     onIdle(server: LanguageServer): void
     onFatal(server: LanguageServer, error: Error): void
@@ -162,6 +163,7 @@ export class LanguageServer {
       lifetime: `persistent until ${input.config.idleTimeoutMs} ms idle timeout or plugin/session disposal`,
       signal: startupSignal,
       maxOutputBytes: input.config.maxFrameBytes,
+      approvalRequired: input.approvalRequired,
     })
     const handle = input.ctx.subprocess.spawn({
       argv: plan.argv,
@@ -360,7 +362,7 @@ export class LanguageServer {
   private async initialize(signal: AbortSignal): Promise<void> {
     await this.rpc.request('initialize', {
       processId: null,
-      clientInfo: { name: 'dsh-coding-tools', version: '0.1.0' },
+      clientInfo: { name: 'dsh-coding-tools', version: '0.1.4' },
       rootUri: this.rootUri,
       workspaceFolders: [{ uri: this.rootUri, name: 'workspace' }],
       initializationOptions: this.serverConfig.initializationOptions ?? null,

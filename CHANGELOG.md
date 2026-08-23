@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4 - 2026-08-23
+
+- Add independent, restart-applied Settings controls for edit and process-start approval prompts; both remain enabled by default.
+- Allow trusted operators to run `edit_ranges`, `ast_grep`, and LSP startup without generic approval while preserving sandbox policy, exact-version writes, bounded execution, and mandatory read-only process confinement.
+- Add regression coverage proving approval bypass never bypasses the remaining policy seams.
+
 ## 0.1.3 - 2026-08-23
 
 - Fence UI drafts to the Settings revision they were staged from.

@@ -12,9 +12,9 @@ Validated against DeepSeek Harness 0.1.1-rc.2 and the official plugin developmen
 | Process management | `@deepseek-ai/dsh-subprocess`: `ctx.subprocess` | Supported. |
 | Process confinement | `@deepseek-ai/dsh-sandbox`: `ctx.sandbox.confine` | Supported; process-backed read tools force read-only confinement. |
 | Atomic process read whitelist | No public contract | Unsupported; AST directory/path scans are gated off and exact provider-read file bytes are supplied over stdin. |
-| Process launch approval | Generic `ctx.approval.request` only | No atomic launch grant exists; each process startup requires a one-shot generic approval and fails closed otherwise. |
+| Process launch approval | Generic `ctx.approval.request` only | Enabled by default and operator-configurable; disabling the prompt never disables full read-only confinement or the exact configured spawn plan. |
 | Oversized output | `@deepseek-ai/dsh-spill`: `ctx.spillStore.saveText` | Supported when an owner session exists; otherwise output remains bounded. |
-| Settings UI | `@deepseek-ai/dsh-settings` plus the public `settings.plugin.item` client slot | Supported; the Host exposes `coding-tools`, while the browser card edits the four restart-applied availability controls through the revision-fenced settings scope. |
+| Settings UI | `@deepseek-ai/dsh-settings` plus the public `settings.plugin.item` client slot | Supported; the Host exposes `coding-tools`, while the browser card edits four restart-applied availability controls and two approval controls through the revision-fenced settings scope. |
 | Built-in read bookkeeping | No consumer API required | The plugin uses its own `code_read` observation store. |
 
 No DSH private source path is imported.

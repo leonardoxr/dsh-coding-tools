@@ -72,6 +72,7 @@ export class LspManager {
     private readonly ctx: Context,
     private readonly config: LspConfig,
     private readonly readConfig: CodeReadConfig,
+    private readonly approvalRequired = true,
   ) {}
 
   selectProfile(file: string | undefined, explicit: string | undefined): { name: string; config: LspServerConfig } {
@@ -270,6 +271,7 @@ export class LspManager {
   private async startServer(key: string, exec: ToolRunContext, root: FsTarget, profile: string, serverConfig: LspServerConfig): Promise<LanguageServer> {
     const server = await LanguageServer.start({
       ctx: this.ctx, exec, profile, root, serverConfig, config: this.config,
+      approvalRequired: this.approvalRequired,
       lifecycleSignal: this.lifecycle.signal,
       onIdle: value => this.scheduleDisposal(value),
       onFatal: value => this.scheduleDisposal(value),

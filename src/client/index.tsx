@@ -31,7 +31,7 @@ interface ToggleSpec {
   hint: string
 }
 
-const TOGGLES: ToggleSpec[] = [
+const TOOL_TOGGLES: ToggleSpec[] = [
   {
     key: 'codeRead',
     label: 'code_read',
@@ -40,7 +40,7 @@ const TOGGLES: ToggleSpec[] = [
   {
     key: 'versionedEdit',
     label: 'edit_ranges',
-    hint: 'Exact-version, line-based mutations behind one-call approval.',
+    hint: 'Exact-version, line-based mutations limited to code_read observations.',
   },
   {
     key: 'astGrep',
@@ -51,6 +51,19 @@ const TOGGLES: ToggleSpec[] = [
     key: 'lsp',
     label: 'lsp',
     hint: 'Read-only language intelligence from operator-configured servers.',
+  },
+]
+
+const APPROVAL_TOGGLES: ToggleSpec[] = [
+  {
+    key: 'editApproval',
+    label: 'Require edit approval',
+    hint: 'Ask once before each edit_ranges mutation. Exact-version and observed-range checks remain active when disabled.',
+  },
+  {
+    key: 'processApproval',
+    label: 'Require process-start approval',
+    hint: 'Ask before ast_grep or a configured language server starts. Read-only process confinement remains active when disabled.',
   },
 ]
 
@@ -74,7 +87,7 @@ function ToggleRow(props: {
       <button
         type="button"
         role="switch"
-        aria-label={`Enable ${spec.label}`}
+        aria-label={`Toggle ${spec.label}`}
         aria-checked={value}
         className="dct-toggle"
         data-checked={value}
@@ -141,7 +154,7 @@ export function CodingToolsSettingsCard({ scope }: CardProps): JSX.Element | nul
       >
         <span className="dct-heading">
           <span className="dct-title">Coding tools</span>
-          <span className="dct-description">Choose which secure workspace tools are available to the agent.</span>
+          <span className="dct-description">Choose tool availability and explicit approval behavior.</span>
         </span>
         {dirty ? <span className="dct-pending">Unsaved</span> : null}
         <svg className="dct-chevron" viewBox="0 0 20 20" aria-hidden="true">
@@ -150,12 +163,23 @@ export function CodingToolsSettingsCard({ scope }: CardProps): JSX.Element | nul
       </button>
       {open ? (
         <div className="dct-body">
-          <p className="dct-notice">Saved availability changes apply after DSH Web restarts.</p>
+          <p className="dct-notice">Saved coding-tool settings apply after DSH Web restarts.</p>
           {visible === undefined ? (
             <p className="dct-status">Loading coding-tools settings…</p>
           ) : (
             <>
-              {TOGGLES.map((spec) => (
+              <p className="dct-section">Available tools</p>
+              {TOOL_TOGGLES.map((spec) => (
+                <ToggleRow
+                  key={spec.key}
+                  spec={spec}
+                  value={visible[spec.key]}
+                  disabled={disabled}
+                  onChange={() => toggle(spec.key)}
+                />
+              ))}
+              <p className="dct-section dct-section-spaced">Approval prompts</p>
+              {APPROVAL_TOGGLES.map((spec) => (
                 <ToggleRow
                   key={spec.key}
                   spec={spec}

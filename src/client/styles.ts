@@ -14,6 +14,8 @@ export const styles = `
 .dct-card[data-open=true] .dct-chevron{transform:rotate(180deg)}
 .dct-body{border-top:1px solid var(--dsw-alias-border-l2);margin:0 16px;padding:4px 0 8px}
 .dct-notice{margin:8px 0 4px;padding:9px 11px;border-radius:8px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5}
+.dct-section{margin:14px 0 2px;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600;line-height:1.5;text-transform:uppercase;letter-spacing:.04em}
+.dct-section-spaced{border-top:1px solid var(--dsw-alias-border-l2);padding-top:14px}
 .dct-row{display:flex;align-items:center;gap:14px;padding:12px 0}
 .dct-row+.dct-row{border-top:1px solid var(--dsw-alias-border-l2)}
 .dct-copy{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}

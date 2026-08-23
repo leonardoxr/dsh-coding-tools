@@ -40,14 +40,14 @@ function truncateUtf8(value: string, maxBytes: number): { text: string; truncate
 export async function resolveMutationPolicy(
   ctx: Context,
   exec: Parameters<typeof ownerId>[0],
-  input: { sandboxPermissions?: string; justification?: string; approvalReason: string },
+  input: { sandboxPermissions?: string; justification?: string; approvalReason: string; approvalRequired?: boolean },
 ): Promise<SandboxExecutionPolicy> {
   validateEscalationArgs(input.sandboxPermissions, input.justification)
   if (ctx.fs.sandboxMode === undefined && input.sandboxPermissions !== undefined) {
     fail('edit_ranges cannot escalate because the mounted filesystem does not enforce sandbox policy', 'CODING_UNSUPPORTED')
   }
   const agent = exec.agent
-  if (agent === undefined) fail('edit_ranges requires a live agent for approval', 'CODING_APPROVAL_DENIED')
+  if (agent === undefined) fail('edit_ranges requires a live agent for mutation policy', 'CODING_UNSUPPORTED')
   const effective = ctx.sandboxPolicy.resolve({ session: agent.session })
   let mode = effective.mode
   if (input.sandboxPermissions !== undefined && input.justification !== undefined) {
@@ -67,15 +67,17 @@ export async function resolveMutationPolicy(
     if (mode === 'read-only') {
       fail(sandboxDenialMarker(mode) + '\n' + escalationHintMarker('operation'), 'CODING_WORKSPACE_DENIED')
     }
-    const decision = await ctx.approval.request({
-      agent,
-      toolName: 'edit_ranges',
-      callId: exec.callId,
-      reason: input.approvalReason,
-      signal: exec.signal,
-    })
-    if (decision !== 'allowed-once') {
-      fail(`edit_ranges approval was not granted (${decision})`, 'CODING_APPROVAL_DENIED')
+    if (input.approvalRequired !== false) {
+      const decision = await ctx.approval.request({
+        agent,
+        toolName: 'edit_ranges',
+        callId: exec.callId,
+        reason: input.approvalReason,
+        signal: exec.signal,
+      })
+      if (decision !== 'allowed-once') {
+        fail(`edit_ranges approval was not granted (${decision})`, 'CODING_APPROVAL_DENIED')
+      }
     }
   }
   if (mode === 'read-only') fail('edit_ranges cannot mutate under read-only policy', 'CODING_WORKSPACE_DENIED')
@@ -89,10 +91,11 @@ export function applyEditRangesTool(
   inlineMaxBytes: number,
   observations: ObservationStore,
   diagnosticsAfterWrite?: DiagnosticsAfterWrite,
+  approvalRequired = true,
 ): void {
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'edit_ranges',
-    description: 'Apply exact-version, non-overlapping line operations only to source observed by code_read. Requires one-shot approval.',
+    description: `Apply exact-version, non-overlapping line operations only to source observed by code_read. ${approvalRequired ? 'Requires one-shot approval.' : 'Operator configured writes without approval.'}`,
     parameters: {
       file: { type: 'string', required: true, description: 'The same file passed to code_read.' },
       version: { type: 'string', required: true, description: 'Exact-byte version returned by code_read.' },
@@ -223,6 +226,7 @@ export function applyEditRangesTool(
       const sandboxPolicy = await resolveMutationPolicy(ctx, exec, {
         ...(args.sandbox_permissions === undefined ? {} : { sandboxPermissions: args.sandbox_permissions }),
         ...(args.justification === undefined ? {} : { justification: args.justification }),
+        approvalRequired,
         approvalReason: [
           `Modify ${resolved.displayPath} with ${prepared.length} exact-version operation(s).`,
           `Changed-byte budget: ${changedBytes}; resulting bytes: ${intendedBytes.byteLength}.`,

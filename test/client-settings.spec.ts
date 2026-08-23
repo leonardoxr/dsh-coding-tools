@@ -16,8 +16,15 @@ function settings(overrides: Partial<{
   versionedEdit: boolean
   astGrep: boolean
   lsp: boolean
+  editApproval: boolean
+  processApproval: boolean
 }> = {}): CodingToolsSettings {
   return {
+    approvals: {
+      editRanges: overrides.editApproval ?? true,
+      processStart: overrides.processApproval ?? true,
+      auditLabel: 'preserve-me',
+    },
     codeRead: { enabled: overrides.codeRead ?? true, maxLines: 2_000 },
     versionedEdit: { enabled: overrides.versionedEdit ?? true, maxEdits: 128 },
     ast: { grepEnabled: overrides.astGrep ?? true, maxMatches: 500 },
@@ -71,6 +78,7 @@ describe('client coding-tools settings card', () => {
   it('rejects malformed namespace values', () => {
     expect(decodeCodingToolsSettings(null)).toBeUndefined()
     expect(decodeCodingToolsSettings({
+      approvals: { editRanges: true, processStart: true },
       codeRead: { enabled: true },
       versionedEdit: { enabled: true },
       ast: { grepEnabled: true },
@@ -85,6 +93,8 @@ describe('client coding-tools settings card', () => {
       versionedEdit: false,
       astGrep: true,
       lsp: true,
+      editApproval: true,
+      processApproval: true,
     })
 
     const disabled = readAvailability(settings({ codeRead: false, versionedEdit: false }))
@@ -93,6 +103,8 @@ describe('client coding-tools settings card', () => {
       versionedEdit: true,
       astGrep: true,
       lsp: true,
+      editApproval: true,
+      processApproval: true,
     })
   })
 
@@ -119,6 +131,8 @@ describe('client coding-tools settings card', () => {
       versionedEdit: true,
       astGrep: true,
       lsp: true,
+      editApproval: true,
+      processApproval: true,
     })).toThrow('edit_ranges requires code_read')
 
     const plan = buildAvailabilityWritePlan(settings(), {
@@ -126,6 +140,8 @@ describe('client coding-tools settings card', () => {
       versionedEdit: true,
       astGrep: false,
       lsp: false,
+      editApproval: true,
+      processApproval: true,
     })
     expect(plan).toEqual([
       { field: 'ast', value: { grepEnabled: false, maxMatches: 500 } },
@@ -154,6 +170,17 @@ describe('client coding-tools settings card', () => {
     await saveAvailability(scope, target, 7)
     expect(fields).toEqual(['versionedEdit', 'codeRead'])
     expect(value.codeRead).toMatchObject({ enabled: false, maxLines: 9_999 })
+  })
+
+  it('writes approval preferences together and preserves advanced fields', () => {
+    const current = settings()
+    let target = stageAvailability(readAvailability(current), 'editApproval', false)
+    target = stageAvailability(target, 'processApproval', false)
+
+    expect(buildAvailabilityWritePlan(current, target)).toEqual([{
+      field: 'approvals',
+      value: { editRanges: false, processStart: false, auditLabel: 'preserve-me' },
+    }])
   })
 
   it('rejects a stale draft before writing', async () => {

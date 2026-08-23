@@ -42,11 +42,12 @@ export function apply(ctx: Context, config: PluginConfig): void {
       active.inlineMaxBytes,
       active.cursorTtlMs,
       active.maxCursors,
+      active.approvals.processStart,
     )
     ctx.effect(() => disposeAst, 'dsh-coding-tools.ast-cursors')
   }
 
-  const lspManager = active.lsp.enabled ? new LspManager(ctx, active.lsp, active.codeRead) : undefined
+  const lspManager = active.lsp.enabled ? new LspManager(ctx, active.lsp, active.codeRead, active.approvals.processStart) : undefined
   if (lspManager !== undefined) {
     const disposeLspCursors = applyLspTool(
       ctx,
@@ -69,6 +70,7 @@ export function apply(ctx: Context, config: PluginConfig): void {
       active.inlineMaxBytes,
       observations,
       lspManager === undefined ? undefined : input => lspManager.diagnosticsAfterWrite(input),
+      active.approvals.editRanges,
     )
   }
 }

@@ -1,14 +1,14 @@
 # dsh-coding-tools
 
-A host-only [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/en/develop/basic/) plugin that adds compact, bounded coding tools without modifying DSH:
+A [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/en/develop/basic/) host plugin with a narrowly scoped Settings card that adds compact, bounded coding tools without modifying DSH:
 
 - `code_read` — UTF-8 code windows with exact-byte version tokens
-- `edit_ranges` — approval-gated, atomic, observed-range edits
+- `edit_ranges` — atomic, observed-range edits with operator-configurable approval
 - `ast_grep` — pinned ast-grep CLI over one provider-read file snapshot, with pagination and read-only process confinement
 - `lsp` — persistent read-only language-server queries with bounded JSON-RPC
 - Fresh diagnostic summaries after plugin-owned edits when the matching LSP server is already active
 
-`ast_edit` and DAP debugging are deliberately **not registered** in the secure initial release. There is no browser bundle.
+`ast_edit` and DAP debugging are deliberately **not registered** in the secure initial release. The browser bundle is limited to the Coding tools Settings card.
 
 ## Requirements
 
@@ -33,7 +33,7 @@ For a published or Git install, pin a release or commit instead of a floating br
 
 ## Configuration
 
-An expandable **Coding tools** card appears in **Settings → Plugins → Plugin configuration**. It provides switches for `code_read`, `edit_ranges`, `ast_grep`, and `lsp`; advanced limits and language-server plans remain profile configuration. Saved availability settings persist in DSH's user layer and deliberately apply after restart so tool registration and process ownership change at a clean lifecycle boundary.
+An expandable **Coding tools** card appears in **Settings → Plugins → Plugin configuration**. It provides switches for `code_read`, `edit_ranges`, `ast_grep`, and `lsp`, plus separate **Require edit approval** and **Require process-start approval** controls. Approval prompts default on. Advanced limits and language-server plans remain profile configuration. Saved settings persist in DSH's user layer and deliberately apply after restart so policy, registration, and process ownership change at a clean lifecycle boundary.
 
 Profile patch layers can replace the inserted row with explicit base configuration:
 
@@ -43,6 +43,9 @@ Profile patch layers can replace the inserted row with explicit base configurati
       name: 'dsh-coding-tools'
       config:
         inlineMaxBytes: 8192
+        approvals:
+          editRanges: true
+          processStart: true
         codeRead:
           enabled: true
           defaultLines: 200
@@ -89,9 +92,9 @@ See [Configuration reference](docs/CONFIGURATION.md).
 1. Call `code_read` with `file`, and optional one-indexed `offset` / `limit`.
 2. Retain the returned `version`.
 3. Call `edit_ranges` with that exact `file`, `version`, and non-overlapping operations.
-4. Under a read-only session, retry the denied call once with `sandbox_permissions: workspace-write` and a sentence in `justification`; approve that exact one-call escalation. Under an already-writable session, approve the exact mutation prompt.
+4. Under a read-only session, retry the denied call once with `sandbox_permissions: workspace-write` and a sentence in `justification`; sandbox escalation always requires its own one-call approval. Under an already-writable session, the ordinary mutation prompt is required only when `approvals.editRanges` is enabled.
 
-Approval does not implicitly widen sandbox policy. The standard DSH escalation fields do, for one call only, and are advertised only when the mounted filesystem reports sandbox enforcement. A bare filesystem cannot escalate and fails closed under read-only policy. Source-changing operations must refer only to line ranges returned by `code_read` for the same owner, canonical target, and exact version. `append` is the sole observed-range exception, but still requires an observed version. All operations validate before one provider-version-guarded atomic write.
+Disabling ordinary edit approval does not widen sandbox policy. The standard DSH escalation fields do, for one call only, and always retain approval; they are advertised only when the mounted filesystem reports sandbox enforcement. A bare filesystem cannot escalate and fails closed under read-only policy. Source-changing operations must refer only to line ranges returned by `code_read` for the same owner, canonical target, and exact version. `append` is the sole observed-range exception, but still requires an observed version. All operations validate before one provider-version-guarded atomic write.
 
 Line operation semantics:
 
@@ -111,13 +114,13 @@ BOM, existing untouched line endings, and UTF-8 bytes are preserved. Invalid UTF
 - performs a stable, byte-bounded provider read
 - passes that immutable snapshot to ast-grep over stdin, never as a process path
 - enforces result, capture, cursor, output, and time caps
-- asks once for that process launch and forces full read-only DSH confinement
+- asks once for that process launch when `approvals.processStart` is enabled and always forces full read-only DSH confinement
 
 Broad directory scans are deliberately gated off. DSH does not currently expose an atomic process read-whitelist/open-handle contract, so passing workspace paths to a later process would leave a read-side TOCTOU race. Incomplete coverage is reported with explicit `limitReasons` or `parseErrors`.
 
 ### Language servers
 
-`lsp` supports `hover`, `definition`, `references`, `symbols`, and `diagnostics`. A configured server starts lazily after one-shot approval, remains scoped to owner + canonical workspace + profile, and stops on idle timeout or plugin disposal.
+`lsp` supports `hover`, `definition`, `references`, `symbols`, and `diagnostics`. A configured server starts lazily, requesting one-shot approval when `approvals.processStart` is enabled, remains scoped to owner + canonical workspace + profile, and stops on idle timeout or plugin disposal.
 
 The client advertises no edit or command capability. Server requests for `workspace/applyEdit` are explicitly rejected; dynamic capabilities, terminal launch, workspace commands, and unknown server requests never execute. Results outside the session workspace are discarded.
 
@@ -125,7 +128,7 @@ Diagnostics are marked fresh only when a server-supplied version corresponds to 
 
 ## Security
 
-Read [Security model](docs/SECURITY.md) and [Public contract matrix](docs/PUBLIC_CONTRACTS.md). The important deployment caveat is that DSH currently exposes generic one-shot approval plus managed subprocesses, but no atomic process-bound launch grant. This plugin therefore requests approval immediately before every ast-grep launch and every language-server startup, then spawns the exact in-memory plan through the DSH subprocess and sandbox services. It fails closed if approval or full read-only confinement is unavailable.
+Read [Security model](docs/SECURITY.md) and [Public contract matrix](docs/PUBLIC_CONTRACTS.md). Approval prompts are enabled by default. An operator may explicitly disable ordinary edit and process-start prompts independently; exact-version observation, atomic provider writes, absolute executable plans, bounded execution, and full read-only process confinement remain mandatory. Sandbox escalation approval is never bypassed.
 
 ## Development
 

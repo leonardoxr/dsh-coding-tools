@@ -56,6 +56,11 @@ export interface LspConfig {
   servers: Record<string, LspServerConfig>
 }
 
+export interface ApprovalConfig {
+  editRanges: boolean
+  processStart: boolean
+}
+
 export interface DebugConfig {
   enabled: boolean
 }
@@ -64,11 +69,17 @@ export interface Config {
   inlineMaxBytes: number
   cursorTtlMs: number
   maxCursors: number
+  approvals: ApprovalConfig
   codeRead: CodeReadConfig
   versionedEdit: VersionedEditConfig
   ast: AstConfig
   lsp: LspConfig
   debug: DebugConfig
+}
+
+const approvalDefaults: ApprovalConfig = {
+  editRanges: true,
+  processStart: true,
 }
 
 const codeReadDefaults: CodeReadConfig = {
@@ -132,6 +143,10 @@ export const Config: Schema<Config> = Schema.object({
   inlineMaxBytes: positiveInteger(1_048_576).default(8_192),
   cursorTtlMs: positiveInteger(3_600_000).default(300_000),
   maxCursors: positiveInteger(10_000).default(256),
+  approvals: Schema.object({
+    editRanges: Schema.boolean().description('Require one-shot user approval before edit_ranges writes.').default(approvalDefaults.editRanges),
+    processStart: Schema.boolean().description('Require one-shot user approval before ast_grep or LSP process startup.').default(approvalDefaults.processStart),
+  }).default(approvalDefaults),
   codeRead: Schema.object({
     enabled: Schema.boolean().description('Expose code_read to agents after restart.').default(codeReadDefaults.enabled),
     defaultLines: positiveInteger(20_000).default(codeReadDefaults.defaultLines),

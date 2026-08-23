@@ -36,6 +36,18 @@ describe('edit mutation policy', () => {
     expect(state.request).not.toHaveBeenCalled()
   })
 
+  it('retains one-call escalation approval when ordinary edit approval is disabled', async () => {
+    const state = context('read-only', 'read-only')
+    const policy = await resolveMutationPolicy(state.ctx, exec, {
+      sandboxPermissions: 'workspace-write',
+      justification: 'Need to modify the exact observed workspace file.',
+      approvalReason: 'edit',
+      approvalRequired: false,
+    })
+    expect(state.request).toHaveBeenCalledOnce()
+    expect(policy.mode).toBe('workspace-write')
+  })
+
   it('uses standard one-call escalation and stamps the granted policy', async () => {
     const state = context('read-only', 'read-only')
     const policy = await resolveMutationPolicy(state.ctx, exec, {

@@ -17,6 +17,7 @@ export interface ReadOnlyProcessRequest {
   lifetime?: string
   signal?: AbortSignal
   maxOutputBytes: number
+  approvalRequired?: boolean
 }
 
 export interface ApprovedProcessPlan {
@@ -43,26 +44,28 @@ export async function approveReadOnlyProcess(
   const signal = request.signal ?? exec.signal
   throwIfAborted(signal)
   const agent = exec.agent
-  if (agent === undefined) fail(`${request.toolName} requires a live agent for process approval`, 'CODING_APPROVAL_DENIED')
+  if (agent === undefined) fail(`${request.toolName} requires a live agent for process policy`, 'CODING_UNSUPPORTED')
   const executable = await ctx.subprocess.resolveExecutable(request.executable, request.env, signal)
   const originalArgv = [executable, ...request.args]
-  const decision = await ctx.approval.request({
-    agent,
-    toolName: request.toolName,
-    callId: exec.callId,
-    signal,
-    reason: [
-      request.reason,
-      `Owner: ${ownerId(exec)}.`,
-      `Working directory: ${request.cwd}.`,
-      `Environment allowlist: ${Object.keys(request.env).sort().join(', ') || '(none)'}.`,
-      `${request.timeoutLabel ?? 'Execution timeout'}: ${request.timeoutMs} ms; output cap: ${request.maxOutputBytes} bytes.`,
-      ...(request.lifetime === undefined ? [] : [`Lifetime: ${request.lifetime}.`]),
-      `Exact argv: ${planSummary(originalArgv)}`,
-    ].join(' '),
-  })
-  if (decision !== 'allowed-once') {
-    fail(`${request.toolName} process approval was not granted (${decision})`, 'CODING_APPROVAL_DENIED')
+  if (request.approvalRequired !== false) {
+    const decision = await ctx.approval.request({
+      agent,
+      toolName: request.toolName,
+      callId: exec.callId,
+      signal,
+      reason: [
+        request.reason,
+        `Owner: ${ownerId(exec)}.`,
+        `Working directory: ${request.cwd}.`,
+        `Environment allowlist: ${Object.keys(request.env).sort().join(', ') || '(none)'}.`,
+        `${request.timeoutLabel ?? 'Execution timeout'}: ${request.timeoutMs} ms; output cap: ${request.maxOutputBytes} bytes.`,
+        ...(request.lifetime === undefined ? [] : [`Lifetime: ${request.lifetime}.`]),
+        `Exact argv: ${planSummary(originalArgv)}`,
+      ].join(' '),
+    })
+    if (decision !== 'allowed-once') {
+      fail(`${request.toolName} process approval was not granted (${decision})`, 'CODING_APPROVAL_DENIED')
+    }
   }
   throwIfAborted(signal)
   const resolved = ctx.sandboxPolicy.resolve({ session: agent.session, mode: 'read-only' })

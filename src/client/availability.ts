@@ -1,4 +1,5 @@
 export interface CodingToolsSettings {
+  approvals: Record<string, unknown> & { editRanges: boolean; processStart: boolean }
   codeRead: Record<string, unknown> & { enabled: boolean }
   versionedEdit: Record<string, unknown> & { enabled: boolean }
   ast: Record<string, unknown> & { grepEnabled: boolean }
@@ -10,6 +11,8 @@ export interface ToolAvailability {
   versionedEdit: boolean
   astGrep: boolean
   lsp: boolean
+  editApproval: boolean
+  processApproval: boolean
 }
 
 export type AvailabilityKey = keyof ToolAvailability
@@ -37,12 +40,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function decodeCodingToolsSettings(value: unknown): CodingToolsSettings | undefined {
   if (!isRecord(value)) return undefined
-  const { codeRead, versionedEdit, ast, lsp } = value
+  const { approvals, codeRead, versionedEdit, ast, lsp } = value
+  if (!isRecord(approvals) || typeof approvals.editRanges !== 'boolean' || typeof approvals.processStart !== 'boolean') return undefined
   if (!isRecord(codeRead) || typeof codeRead.enabled !== 'boolean') return undefined
   if (!isRecord(versionedEdit) || typeof versionedEdit.enabled !== 'boolean') return undefined
   if (!isRecord(ast) || typeof ast.grepEnabled !== 'boolean') return undefined
   if (!isRecord(lsp) || typeof lsp.enabled !== 'boolean') return undefined
   return {
+    approvals: { ...approvals, editRanges: approvals.editRanges, processStart: approvals.processStart },
     codeRead: { ...codeRead, enabled: codeRead.enabled },
     versionedEdit: { ...versionedEdit, enabled: versionedEdit.enabled },
     ast: { ...ast, grepEnabled: ast.grepEnabled },
@@ -56,6 +61,8 @@ export function readAvailability(settings: CodingToolsSettings): ToolAvailabilit
     versionedEdit: settings.versionedEdit.enabled,
     astGrep: settings.ast.grepEnabled,
     lsp: settings.lsp.enabled,
+    editApproval: settings.approvals.editRanges,
+    processApproval: settings.approvals.processStart,
   }
 }
 
@@ -75,6 +82,8 @@ export function availabilityEquals(left: ToolAvailability, right: ToolAvailabili
     && left.versionedEdit === right.versionedEdit
     && left.astGrep === right.astGrep
     && left.lsp === right.lsp
+    && left.editApproval === right.editApproval
+    && left.processApproval === right.processApproval
 }
 
 export function buildAvailabilityWritePlan(
@@ -107,6 +116,12 @@ export function buildAvailabilityWritePlan(
   if (current.lsp !== target.lsp) {
     writes.push({ field: 'lsp', value: { ...settings.lsp, enabled: target.lsp } })
   }
+  if (current.editApproval !== target.editApproval || current.processApproval !== target.processApproval) {
+    writes.push({
+      field: 'approvals',
+      value: { ...settings.approvals, editRanges: target.editApproval, processStart: target.processApproval },
+    })
+  }
   return writes
 }
 
@@ -118,7 +133,8 @@ function availabilityAfterWrite(
   if (field === 'codeRead') return { ...current, codeRead: target.codeRead }
   if (field === 'versionedEdit') return { ...current, versionedEdit: target.versionedEdit }
   if (field === 'ast') return { ...current, astGrep: target.astGrep }
-  return { ...current, lsp: target.lsp }
+  if (field === 'lsp') return { ...current, lsp: target.lsp }
+  return { ...current, editApproval: target.editApproval, processApproval: target.processApproval }
 }
 
 export async function saveAvailability(
@@ -135,7 +151,7 @@ export async function saveAvailability(
   }
 
   let expected = readAvailability(initial.value)
-  for (let attempt = 0; attempt <= 4; attempt += 1) {
+  for (let attempt = 0; attempt <= 5; attempt += 1) {
     const snapshot = attempt === 0 ? initial : scope.getSnapshot()
     if (snapshot.status !== 'ready' || snapshot.value === undefined) {
       throw new Error('coding-tools settings became unavailable while saving')
