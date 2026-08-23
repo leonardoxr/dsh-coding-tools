@@ -7,10 +7,11 @@ Validated against DeepSeek Harness 0.1.1-rc.2 and the official plugin developmen
 | Tool registration | `@deepseek-ai/dsh-tools`: `ctx.tools.register(defineTool(...))` | Supported; Cordis-owned cleanup. |
 | Session identity / cwd / cancellation | `exec.agent?.session`, `session.header.cwd`, `exec.signal` | Supported; tools fail closed without an agent cwd. |
 | Canonical filesystem | `@deepseek-ai/dsh-fs`: `ctx.fs` | Supported. |
-| Filesystem policy | `ctx.sandboxPolicy.resolve(...)` plus `ctx.fs.writeText(..., policy)` | Supported; mutations use an exact provider version guard. |
+| Filesystem policy | `ctx.sandboxPolicy.resolve(...)`, `ctx.fs.sandboxMode`, and `ctx.fs.writeText(..., policy)` | Supported; mutations use an exact provider version guard, and read-only escalation is unavailable for bare non-enforcing providers. |
 | Read observations | Public `fs/observed` event | Supported; this plugin also owns exact observed line intervals. |
 | Process management | `@deepseek-ai/dsh-subprocess`: `ctx.subprocess` | Supported. |
 | Process confinement | `@deepseek-ai/dsh-sandbox`: `ctx.sandbox.confine` | Supported; process-backed read tools force read-only confinement. |
+| Atomic process read whitelist | No public contract | Unsupported; AST directory/path scans are gated off and exact provider-read file bytes are supplied over stdin. |
 | Process launch approval | Generic `ctx.approval.request` only | No atomic launch grant exists; each process startup requires a one-shot generic approval and fails closed otherwise. |
 | Oversized output | `@deepseek-ai/dsh-spill`: `ctx.spillStore.saveText` | Supported when an owner session exists; otherwise output remains bounded. |
 | Settings UI | `@deepseek-ai/dsh-settings` | Public, but intentionally deferred until a UI requirement exists. |

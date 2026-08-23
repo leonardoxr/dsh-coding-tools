@@ -1,7 +1,138 @@
 # dsh-coding-tools
 
-Host-only DeepSeek Harness coding tools: exact-version code reads and edits, bounded structural search, and read-only LSP queries.
+A host-only [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/en/develop/basic/) plugin that adds compact, bounded coding tools without modifying DSH:
 
-> Initial implementation in progress. Mutating and process-backed capabilities fail closed through public DSH filesystem, sandbox, subprocess, and approval services.
+- `code_read` — UTF-8 code windows with exact-byte version tokens
+- `edit_ranges` — approval-gated, atomic, observed-range edits
+- `ast_grep` — pinned ast-grep CLI over one provider-read file snapshot, with pagination and read-only process confinement
+- `lsp` — persistent read-only language-server queries with bounded JSON-RPC
+- Fresh diagnostic summaries after plugin-owned edits when the matching LSP server is already active
 
-See [Public contracts](docs/PUBLIC_CONTRACTS.md) and [Security model](docs/SECURITY.md).
+`ast_edit` and DAP debugging are deliberately **not registered** in the secure initial release. There is no browser bundle.
+
+## Requirements
+
+- Node.js 22.19+ or 24+
+- DeepSeek Harness 0.1.1-rc.2 or compatible public service contracts
+- A DSH profile that supplies `tools`, `fs`, `sandboxPolicy`, `sandbox`, `approval`, `spillStore`, and `subprocess` (the stock Web profile does)
+- Optional absolute-path language server executables configured by the profile operator
+
+## Install
+
+Build a local checkout, then enroll it in a DSH profile with the supported profile command:
+
+```powershell
+pnpm install
+pnpm check
+dsh plugin --profile web add "C:\absolute\path\to\dsh-coding-tools"
+```
+
+The package contributes [`cordis.patch.yml`](cordis.patch.yml), which inserts the package-prefixed row `dsh-coding-tools`. Restart the Web profile after host plugin changes. A raw source patch alone is not package enrollment.
+
+For a published or Git install, pin a release or commit instead of a floating branch.
+
+## Configuration
+
+Profile patch layers can replace the inserted row with explicit configuration:
+
+```yaml
+- insert:
+    - id: dsh-coding-tools
+      name: 'dsh-coding-tools'
+      config:
+        inlineMaxBytes: 8192
+        codeRead:
+          enabled: true
+          defaultLines: 200
+          maxLines: 2000
+          maxBytes: 262144
+          snapshotMaxBytes: 67108864
+        versionedEdit:
+          enabled: true
+          requireObservedRanges: true
+          maxOperations: 100
+          maxChangedBytes: 1048576
+          diagnosticsOnWrite: true
+        ast:
+          grepEnabled: true
+          executable: '' # empty = pinned @ast-grep/cli binary
+          maxFileBytes: 2097152
+          maxMatchesPerPage: 50
+          maxTotalMatches: 5000
+          timeoutMs: 30000
+        lsp:
+          enabled: true
+          servers:
+            clangd:
+              command: '/absolute/path/to/clangd'
+              args: ['--background-index=false']
+              extensions: ['.c', '.cc', '.cpp', '.h', '.hpp']
+              languageId: 'cpp'
+              env: {}
+          maxOpenDocuments: 64
+          maxDocumentBytes: 16777216
+          maxDiagnosticBytes: 4194304
+        debug:
+          enabled: false
+```
+
+Executable paths in configuration must be absolute. Repository files never select a binary or inject command-line arguments. Environment entries are explicit; DSH's subprocess provider removes ambient credential-shaped and `DSH_*` variables before applying them.
+
+See [Configuration reference](docs/CONFIGURATION.md).
+
+## Tool workflow
+
+### Exact reads and edits
+
+1. Call `code_read` with `file`, and optional one-indexed `offset` / `limit`.
+2. Retain the returned `version`.
+3. Call `edit_ranges` with that exact `file`, `version`, and non-overlapping operations.
+4. Under a read-only session, retry the denied call once with `sandbox_permissions: workspace-write` and a sentence in `justification`; approve that exact one-call escalation. Under an already-writable session, approve the exact mutation prompt.
+
+Approval does not implicitly widen sandbox policy. The standard DSH escalation fields do, for one call only, and are advertised only when the mounted filesystem reports sandbox enforcement. A bare filesystem cannot escalate and fails closed under read-only policy. Source-changing operations must refer only to line ranges returned by `code_read` for the same owner, canonical target, and exact version. `append` is the sole observed-range exception, but still requires an observed version. All operations validate before one provider-version-guarded atomic write.
+
+Line operation semantics:
+
+- `replace`: replace inclusive whole lines and preserve the following line separator
+- `delete`: remove inclusive whole lines
+- `insert_before` / `insert_after`: insert line-shaped text using the file's dominant separator
+- `append`: append text, adding one dominant separator when the file lacks a final separator
+
+BOM, existing untouched line endings, and UTF-8 bytes are preserved. Invalid UTF-8 and NUL-bearing binary files fail closed. Successful publication always returns `applied: true`; `intendedVersion` is always identified, while `newVersion` is present only after a verified landed read. `landedExact` and `postWriteWarning` make any post-commit verification or diagnostic problem explicit so callers do not retry a committed write blindly.
+
+### Structural search
+
+`ast_grep` accepts a pattern, exactly one regular workspace file in `paths`, a required language, optional strictness, a page limit, and an owner-scoped cursor. Before launch it:
+
+- resolves the file through `ctx.fs` and proves canonical workspace containment
+- rejects explicit symlinks and directories
+- performs a stable, byte-bounded provider read
+- passes that immutable snapshot to ast-grep over stdin, never as a process path
+- enforces result, capture, cursor, output, and time caps
+- asks once for that process launch and forces full read-only DSH confinement
+
+Broad directory scans are deliberately gated off. DSH does not currently expose an atomic process read-whitelist/open-handle contract, so passing workspace paths to a later process would leave a read-side TOCTOU race. Incomplete coverage is reported with explicit `limitReasons` or `parseErrors`.
+
+### Language servers
+
+`lsp` supports `hover`, `definition`, `references`, `symbols`, and `diagnostics`. A configured server starts lazily after one-shot approval, remains scoped to owner + canonical workspace + profile, and stops on idle timeout or plugin disposal.
+
+The client advertises no edit or command capability. Server requests for `workspace/applyEdit` are explicitly rejected; dynamic capabilities, terminal launch, workspace commands, and unknown server requests never execute. Results outside the session workspace are discarded.
+
+Diagnostics are marked fresh only when a server-supplied version corresponds to the current synchronized document version. Versionless diagnostics are never certified as fresh; they may be returned as stale evidence with incomplete coverage. Diagnostics are deduplicated and ordered error-first.
+
+## Security
+
+Read [Security model](docs/SECURITY.md) and [Public contract matrix](docs/PUBLIC_CONTRACTS.md). The important deployment caveat is that DSH currently exposes generic one-shot approval plus managed subprocesses, but no atomic process-bound launch grant. This plugin therefore requests approval immediately before every ast-grep launch and every language-server startup, then spawns the exact in-memory plan through the DSH subprocess and sandbox services. It fails closed if approval or full read-only confinement is unavailable.
+
+## Development
+
+```sh
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm pack --dry-run
+```
+
+This repository is independent from the DSH source checkout. Never patch DSH to mount it.

@@ -1,0 +1,209 @@
+import { isAbsolute } from 'node:path'
+import Schema from '@deepseek-ai/schemastery'
+
+export interface CodeReadConfig {
+  enabled: boolean
+  defaultLines: number
+  maxLines: number
+  maxBytes: number
+  snapshotMaxBytes: number
+}
+
+export interface VersionedEditConfig {
+  enabled: boolean
+  requireObservedRanges: boolean
+  maxOperations: number
+  maxChangedBytes: number
+  diagnosticsOnWrite: boolean
+}
+
+export interface AstConfig {
+  grepEnabled: boolean
+  executable: string
+  maxFileBytes: number
+  maxMatchesPerPage: number
+  maxTotalMatches: number
+  maxParseErrors: number
+  maxOutputBytes: number
+  timeoutMs: number
+}
+
+export interface LspServerConfig {
+  command: string
+  args: string[]
+  extensions: string[]
+  languageId: string
+  env: Record<string, string>
+  initializationOptions?: unknown
+}
+
+export interface LspConfig {
+  enabled: boolean
+  idleTimeoutMs: number
+  initializeTimeoutMs: number
+  requestTimeoutMs: number
+  inlineDiagnosticsWaitMs: number
+  maxReferencesPerPage: number
+  maxFrameBytes: number
+  maxPendingRequests: number
+  maxEventQueue: number
+  maxProjects: number
+  maxItems: number
+  maxDiagnostics: number
+  maxOpenDocuments: number
+  maxDocumentBytes: number
+  maxDiagnosticBytes: number
+  servers: Record<string, LspServerConfig>
+}
+
+export interface DebugConfig {
+  enabled: boolean
+}
+
+export interface Config {
+  inlineMaxBytes: number
+  cursorTtlMs: number
+  maxCursors: number
+  codeRead: CodeReadConfig
+  versionedEdit: VersionedEditConfig
+  ast: AstConfig
+  lsp: LspConfig
+  debug: DebugConfig
+}
+
+const codeReadDefaults: CodeReadConfig = {
+  enabled: true,
+  defaultLines: 200,
+  maxLines: 2_000,
+  maxBytes: 262_144,
+  snapshotMaxBytes: 67_108_864,
+}
+
+const versionedEditDefaults: VersionedEditConfig = {
+  enabled: true,
+  requireObservedRanges: true,
+  maxOperations: 100,
+  maxChangedBytes: 1_048_576,
+  diagnosticsOnWrite: true,
+}
+
+const astDefaults: AstConfig = {
+  grepEnabled: true,
+  executable: '',
+  maxFileBytes: 2_097_152,
+  maxMatchesPerPage: 50,
+  maxTotalMatches: 5_000,
+  maxParseErrors: 50,
+  maxOutputBytes: 4_194_304,
+  timeoutMs: 30_000,
+}
+
+const lspDefaults: LspConfig = {
+  enabled: true,
+  idleTimeoutMs: 300_000,
+  initializeTimeoutMs: 20_000,
+  requestTimeoutMs: 20_000,
+  inlineDiagnosticsWaitMs: 1_200,
+  maxReferencesPerPage: 50,
+  maxFrameBytes: 4_194_304,
+  maxPendingRequests: 64,
+  maxEventQueue: 128,
+  maxProjects: 16,
+  maxItems: 5_000,
+  maxDiagnostics: 200,
+  maxOpenDocuments: 64,
+  maxDocumentBytes: 16_777_216,
+  maxDiagnosticBytes: 4_194_304,
+  servers: {},
+}
+
+const positiveInteger = (value: number): Schema<number> => Schema.number().min(1).max(value).step(1)
+
+const LspServerSchema: Schema<LspServerConfig> = Schema.object({
+  command: Schema.string().required(),
+  args: Schema.array(Schema.string()).default([]),
+  extensions: Schema.array(Schema.string()).default([]),
+  languageId: Schema.string().required(),
+  env: Schema.dict(Schema.string()).default({}),
+  initializationOptions: Schema.any<unknown>(),
+})
+
+export const Config: Schema<Config> = Schema.object({
+  inlineMaxBytes: positiveInteger(1_048_576).default(8_192),
+  cursorTtlMs: positiveInteger(3_600_000).default(300_000),
+  maxCursors: positiveInteger(10_000).default(256),
+  codeRead: Schema.object({
+    enabled: Schema.boolean().default(codeReadDefaults.enabled),
+    defaultLines: positiveInteger(20_000).default(codeReadDefaults.defaultLines),
+    maxLines: positiveInteger(20_000).default(codeReadDefaults.maxLines),
+    maxBytes: positiveInteger(67_108_864).default(codeReadDefaults.maxBytes),
+    snapshotMaxBytes: positiveInteger(536_870_912).default(codeReadDefaults.snapshotMaxBytes),
+  }).default(codeReadDefaults),
+  versionedEdit: Schema.object({
+    enabled: Schema.boolean().default(versionedEditDefaults.enabled),
+    requireObservedRanges: Schema.boolean().default(versionedEditDefaults.requireObservedRanges),
+    maxOperations: positiveInteger(10_000).default(versionedEditDefaults.maxOperations),
+    maxChangedBytes: positiveInteger(67_108_864).default(versionedEditDefaults.maxChangedBytes),
+    diagnosticsOnWrite: Schema.boolean().default(versionedEditDefaults.diagnosticsOnWrite),
+  }).default(versionedEditDefaults),
+  ast: Schema.object({
+    grepEnabled: Schema.boolean().default(astDefaults.grepEnabled),
+    executable: Schema.string().default(astDefaults.executable),
+    maxFileBytes: positiveInteger(67_108_864).default(astDefaults.maxFileBytes),
+    maxMatchesPerPage: positiveInteger(1_000).default(astDefaults.maxMatchesPerPage),
+    maxTotalMatches: positiveInteger(100_000).default(astDefaults.maxTotalMatches),
+    maxParseErrors: positiveInteger(1_000).default(astDefaults.maxParseErrors),
+    maxOutputBytes: positiveInteger(67_108_864).default(astDefaults.maxOutputBytes),
+    timeoutMs: positiveInteger(600_000).default(astDefaults.timeoutMs),
+  }).default(astDefaults),
+  lsp: Schema.object({
+    enabled: Schema.boolean().default(lspDefaults.enabled),
+    idleTimeoutMs: positiveInteger(3_600_000).default(lspDefaults.idleTimeoutMs),
+    initializeTimeoutMs: positiveInteger(600_000).default(lspDefaults.initializeTimeoutMs),
+    requestTimeoutMs: positiveInteger(600_000).default(lspDefaults.requestTimeoutMs),
+    inlineDiagnosticsWaitMs: positiveInteger(60_000).default(lspDefaults.inlineDiagnosticsWaitMs),
+    maxReferencesPerPage: positiveInteger(1_000).default(lspDefaults.maxReferencesPerPage),
+    maxFrameBytes: positiveInteger(67_108_864).default(lspDefaults.maxFrameBytes),
+    maxPendingRequests: positiveInteger(1_024).default(lspDefaults.maxPendingRequests),
+    maxEventQueue: positiveInteger(10_000).default(lspDefaults.maxEventQueue),
+    maxProjects: positiveInteger(256).default(lspDefaults.maxProjects),
+    maxItems: positiveInteger(100_000).default(lspDefaults.maxItems),
+    maxDiagnostics: positiveInteger(10_000).default(lspDefaults.maxDiagnostics),
+    maxOpenDocuments: positiveInteger(1_024).default(lspDefaults.maxOpenDocuments),
+    maxDocumentBytes: positiveInteger(268_435_456).default(lspDefaults.maxDocumentBytes),
+    maxDiagnosticBytes: positiveInteger(268_435_456).default(lspDefaults.maxDiagnosticBytes),
+    servers: Schema.dict(LspServerSchema).default({}),
+  }).default(lspDefaults),
+  debug: Schema.object({
+    enabled: Schema.boolean().default(false),
+  }).default({ enabled: false }),
+})
+
+export function assertConfig(config: Config): void {
+  if (config.ast.executable !== '' && !isAbsolute(config.ast.executable)) {
+    throw new Error('dsh-coding-tools: ast.executable must be an absolute operator-configured path')
+  }
+  if (config.debug.enabled) {
+    throw new Error('dsh-coding-tools: DAP debugging is not available in the secure initial release')
+  }
+  if (config.codeRead.defaultLines > config.codeRead.maxLines) {
+    throw new Error('dsh-coding-tools: codeRead.defaultLines must not exceed codeRead.maxLines')
+  }
+  if (config.inlineMaxBytes > config.ast.maxOutputBytes) {
+    throw new Error('dsh-coding-tools: inlineMaxBytes must not exceed ast.maxOutputBytes')
+  }
+  for (const [name, server] of Object.entries(config.lsp.servers)) {
+    if (name.trim() === '') throw new Error('dsh-coding-tools: LSP server names must be non-empty')
+    if (server.command.trim() === '') throw new Error(`dsh-coding-tools: lsp.servers.${name}.command must be non-empty`)
+    if (!isAbsolute(server.command)) throw new Error(`dsh-coding-tools: lsp.servers.${name}.command must be absolute`)
+    if (server.languageId.trim() === '') throw new Error(`dsh-coding-tools: lsp.servers.${name}.languageId must be non-empty`)
+    if (server.extensions.some(extension => !extension.startsWith('.') || extension.length < 2)) {
+      throw new Error(`dsh-coding-tools: lsp.servers.${name}.extensions must contain dot-prefixed extensions`)
+    }
+    for (const key of Object.keys(server.env)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key)) {
+        throw new Error(`dsh-coding-tools: invalid environment name in lsp.servers.${name}.env: ${key}`)
+      }
+    }
+  }
+}
