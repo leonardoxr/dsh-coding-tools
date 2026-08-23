@@ -1,0 +1,19 @@
+# Public DSH Contract Matrix
+
+Validated against DeepSeek Harness 0.1.1-rc.2 and the official plugin development guide.
+
+| Need | Public contract | Decision |
+|---|---|---|
+| Tool registration | `@deepseek-ai/dsh-tools`: `ctx.tools.register(defineTool(...))` | Supported; Cordis-owned cleanup. |
+| Session identity / cwd / cancellation | `exec.agent?.session`, `session.header.cwd`, `exec.signal` | Supported; tools fail closed without an agent cwd. |
+| Canonical filesystem | `@deepseek-ai/dsh-fs`: `ctx.fs` | Supported. |
+| Filesystem policy | `ctx.sandboxPolicy.resolve(...)` plus `ctx.fs.writeText(..., policy)` | Supported; mutations use an exact provider version guard. |
+| Read observations | Public `fs/observed` event | Supported; this plugin also owns exact observed line intervals. |
+| Process management | `@deepseek-ai/dsh-subprocess`: `ctx.subprocess` | Supported. |
+| Process confinement | `@deepseek-ai/dsh-sandbox`: `ctx.sandbox.confine` | Supported; process-backed read tools force read-only confinement. |
+| Process launch approval | Generic `ctx.approval.request` only | No atomic launch grant exists; each process startup requires a one-shot generic approval and fails closed otherwise. |
+| Oversized output | `@deepseek-ai/dsh-spill`: `ctx.spillStore.saveText` | Supported when an owner session exists; otherwise output remains bounded. |
+| Settings UI | `@deepseek-ai/dsh-settings` | Public, but intentionally deferred until a UI requirement exists. |
+| Built-in read bookkeeping | No consumer API required | The plugin uses its own `code_read` observation store. |
+
+No DSH private source path is imported.
