@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 - Unreleased
+## 0.1.0 - 2026-08-23
 
 - Add exact-byte `code_read` with owner-scoped observed line intervals.
 - Add approval-gated atomic `edit_ranges` with provider version checks and bounded diff spill.
