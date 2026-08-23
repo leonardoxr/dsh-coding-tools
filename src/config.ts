@@ -133,21 +133,21 @@ export const Config: Schema<Config> = Schema.object({
   cursorTtlMs: positiveInteger(3_600_000).default(300_000),
   maxCursors: positiveInteger(10_000).default(256),
   codeRead: Schema.object({
-    enabled: Schema.boolean().default(codeReadDefaults.enabled),
+    enabled: Schema.boolean().description('Expose code_read to agents after restart.').default(codeReadDefaults.enabled),
     defaultLines: positiveInteger(20_000).default(codeReadDefaults.defaultLines),
     maxLines: positiveInteger(20_000).default(codeReadDefaults.maxLines),
     maxBytes: positiveInteger(67_108_864).default(codeReadDefaults.maxBytes),
     snapshotMaxBytes: positiveInteger(536_870_912).default(codeReadDefaults.snapshotMaxBytes),
   }).default(codeReadDefaults),
   versionedEdit: Schema.object({
-    enabled: Schema.boolean().default(versionedEditDefaults.enabled),
+    enabled: Schema.boolean().description('Expose edit_ranges to agents after restart; requires code_read.').default(versionedEditDefaults.enabled),
     requireObservedRanges: Schema.boolean().default(versionedEditDefaults.requireObservedRanges),
     maxOperations: positiveInteger(10_000).default(versionedEditDefaults.maxOperations),
     maxChangedBytes: positiveInteger(67_108_864).default(versionedEditDefaults.maxChangedBytes),
     diagnosticsOnWrite: Schema.boolean().default(versionedEditDefaults.diagnosticsOnWrite),
   }).default(versionedEditDefaults),
   ast: Schema.object({
-    grepEnabled: Schema.boolean().default(astDefaults.grepEnabled),
+    grepEnabled: Schema.boolean().description('Expose ast_grep to agents after restart.').default(astDefaults.grepEnabled),
     executable: Schema.string().default(astDefaults.executable),
     maxFileBytes: positiveInteger(67_108_864).default(astDefaults.maxFileBytes),
     maxMatchesPerPage: positiveInteger(1_000).default(astDefaults.maxMatchesPerPage),
@@ -157,7 +157,7 @@ export const Config: Schema<Config> = Schema.object({
     timeoutMs: positiveInteger(600_000).default(astDefaults.timeoutMs),
   }).default(astDefaults),
   lsp: Schema.object({
-    enabled: Schema.boolean().default(lspDefaults.enabled),
+    enabled: Schema.boolean().description('Expose lsp to agents after restart.').default(lspDefaults.enabled),
     idleTimeoutMs: positiveInteger(3_600_000).default(lspDefaults.idleTimeoutMs),
     initializeTimeoutMs: positiveInteger(600_000).default(lspDefaults.initializeTimeoutMs),
     requestTimeoutMs: positiveInteger(600_000).default(lspDefaults.requestTimeoutMs),
@@ -180,6 +180,9 @@ export const Config: Schema<Config> = Schema.object({
 })
 
 export function assertConfig(config: Config): void {
+  if (config.versionedEdit.enabled && !config.codeRead.enabled) {
+    throw new Error('dsh-coding-tools: versionedEdit.enabled requires codeRead.enabled')
+  }
   if (config.ast.executable !== '' && !isAbsolute(config.ast.executable)) {
     throw new Error('dsh-coding-tools: ast.executable must be an absolute operator-configured path')
   }

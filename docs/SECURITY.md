@@ -16,6 +16,7 @@ Repository contents, paths, AST patterns, LSP messages, and configured process o
 10. Once a guarded write commits, every later failure is contained in an explicit applied/landed warning result; `intendedVersion` remains distinct from optional verified `newVersion`, and diagnostics are suppressed unless landed bytes match. The tool does not throw a retry-inducing post-commit error.
 11. Versionless LSP diagnostics are never certified as fresh; versioned diagnostics must pass both version and post-sync sequence barriers.
 12. AST search processes receive only one stable provider-read file snapshot over stdin. Broad process-path scans, `ast_edit`, and DAP debugging remain disabled in the initial release.
+13. Settings UI writes pass the same strict schema and cross-field validation as profile configuration, and tool availability changes apply only after restart.
 
 ## Known public-contract gate
 

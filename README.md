@@ -14,7 +14,7 @@ A host-only [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harne
 
 - Node.js 22.19+ or 24+
 - DeepSeek Harness 0.1.1-rc.2 or compatible public service contracts
-- A DSH profile that supplies `tools`, `fs`, `sandboxPolicy`, `sandbox`, `approval`, `spillStore`, and `subprocess` (the stock Web profile does)
+- A DSH profile that supplies `tools`, `fs`, `sandboxPolicy`, `sandbox`, `approval`, `spillStore`, `subprocess`, and `settings` (the stock Web profile does)
 - Optional absolute-path language server executables configured by the profile operator
 
 ## Install
@@ -33,7 +33,9 @@ For a published or Git install, pin a release or commit instead of a floating br
 
 ## Configuration
 
-Profile patch layers can replace the inserted row with explicit configuration:
+The complete validated configuration appears in **Settings → Plugins → coding-tools**. Use `codeRead.enabled`, `versionedEdit.enabled`, `ast.grepEnabled`, and `lsp.enabled` to choose which model-facing tools are available. Settings are persisted in DSH's user layer and deliberately apply after restart so tool registration and process ownership change at a clean lifecycle boundary.
+
+Profile patch layers can replace the inserted row with explicit base configuration:
 
 ```yaml
 - insert:

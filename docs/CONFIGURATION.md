@@ -1,6 +1,6 @@
 # Configuration Reference
 
-The exported Schemastery `Config` validates profile configuration and fills defaults. Unknown or invalid values fail plugin startup. Patch layers replace matching Cordis row configuration rather than deep-merging it, so include the full intended configuration in the final matching row.
+The exported Schemastery `Config` validates profile configuration and fills defaults. The same schema is registered as **Settings → Plugins → coding-tools**, with the profile row as its base layer and persistent user settings above it. Changes are marked restart-required so tool registration changes only at a clean lifecycle boundary. Unknown or invalid values are rejected; `versionedEdit.enabled` cannot be true when `codeRead.enabled` is false. Patch layers replace matching Cordis row configuration rather than deep-merging it, so include the full intended base configuration in the final matching row.
 
 ## Global
 

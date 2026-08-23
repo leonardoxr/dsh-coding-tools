@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 - 2026-08-23
+
+- Expose the complete validated plugin configuration in Settings → Plugins → coding-tools.
+- Add restart-applied tool availability controls for code_read, edit_ranges, ast_grep, and lsp.
+- Validate edit_ranges cannot be enabled while code_read is disabled.
+
 ## 0.1.0 - 2026-08-23
 
 - Add exact-byte `code_read` with owner-scoped observed line intervals.

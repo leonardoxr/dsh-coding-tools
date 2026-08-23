@@ -14,7 +14,7 @@ Validated against DeepSeek Harness 0.1.1-rc.2 and the official plugin developmen
 | Atomic process read whitelist | No public contract | Unsupported; AST directory/path scans are gated off and exact provider-read file bytes are supplied over stdin. |
 | Process launch approval | Generic `ctx.approval.request` only | No atomic launch grant exists; each process startup requires a one-shot generic approval and fails closed otherwise. |
 | Oversized output | `@deepseek-ai/dsh-spill`: `ctx.spillStore.saveText` | Supported when an owner session exists; otherwise output remains bounded. |
-| Settings UI | `@deepseek-ai/dsh-settings` | Public, but intentionally deferred until a UI requirement exists. |
+| Settings UI | `@deepseek-ai/dsh-settings`: `ctx.settings.register(...)` | Supported; the full schema is exposed under `coding-tools`, validated on write, and marked restart-required. |
 | Built-in read bookkeeping | No consumer API required | The plugin uses its own `code_read` observation store. |
 
 No DSH private source path is imported.
