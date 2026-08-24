@@ -1,5 +1,7 @@
 # dsh-coding-tools
 
+English | [简体中文](README.zh.md)
+
 A [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/en/develop/basic/) host plugin with a narrowly scoped Settings card that adds compact, bounded coding tools without modifying DSH:
 
 - `code_read` — UTF-8 code windows with exact-byte version tokens
