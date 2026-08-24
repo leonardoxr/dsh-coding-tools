@@ -294,7 +294,7 @@ export function applyEditRangesTool(
         ].join(' '),
       })
       throwIfAborted(exec.signal)
-      if (preview.truncated && exec.agent !== undefined) {
+      if (Buffer.byteLength(fullDiff, 'utf8') > 256 && exec.agent !== undefined) {
         try {
           const saved = await ctx.spillStore.saveText({
             owner: { sessionId: exec.agent.session.id },
@@ -363,16 +363,17 @@ export function applyEditRangesTool(
         }
       }
       if (diagnostics?.reason !== undefined) diagnostics = { ...diagnostics, reason: capUtf8(diagnostics.reason, 512) }
-      let effectiveSpill = spill
+      let availableSpill = spill
       const limitReasons: string[] = []
-      if (preview.truncated) limitReasons.push('diff_preview_bytes')
-      if (spillUnavailable) limitReasons.push('diff_spill_unavailable')
-      if (effectiveSpill !== undefined && Buffer.byteLength(effectiveSpill.locator, 'utf8') > 1_024) {
-        effectiveSpill = undefined
-        limitReasons.push('diff_spill_metadata_bytes')
-      } else if (effectiveSpill !== undefined) {
-        effectiveSpill = { locator: effectiveSpill.locator, retrievalHint: capUtf8(effectiveSpill.retrievalHint, 512) }
+      if (availableSpill !== undefined && Buffer.byteLength(availableSpill.locator, 'utf8') > 1_024) {
+        availableSpill = undefined
+        spillUnavailable = true
+      } else if (availableSpill !== undefined) {
+        availableSpill = { locator: availableSpill.locator, retrievalHint: capUtf8(availableSpill.retrievalHint, 512) }
       }
+      let effectiveSpill = preview.truncated ? availableSpill : undefined
+      if (preview.truncated) limitReasons.push('diff_preview_bytes')
+      if (preview.truncated && spillUnavailable) limitReasons.push('diff_spill_unavailable')
       const buildResult = (): EditResult => {
         const reasons = [...new Set(limitReasons)].sort()
         let result: EditResult = {
@@ -396,6 +397,8 @@ export function applyEditRangesTool(
       while (result.resultBytes > inlineMaxBytes && previewBudget > 256) {
         previewBudget = Math.max(256, previewBudget - Math.max(1, result.resultBytes - inlineMaxBytes))
         preview = truncateUtf8(fullDiff, previewBudget)
+        if (preview.truncated && effectiveSpill === undefined) effectiveSpill = availableSpill
+        if (preview.truncated && spillUnavailable && !limitReasons.includes('diff_spill_unavailable')) limitReasons.push('diff_spill_unavailable')
         if (!limitReasons.includes('result_page_bytes')) limitReasons.push('result_page_bytes')
         result = buildResult()
       }

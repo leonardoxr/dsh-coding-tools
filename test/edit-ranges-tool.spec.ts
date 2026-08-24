@@ -16,6 +16,7 @@ describe('edit_ranges publication boundary', () => {
     const source = Buffer.from('a\nb')
     let reads = 0
     const writeText = vi.fn(async () => ({ version: FsVersion('v2') }))
+    const saveText = vi.fn(async () => ({ locator: 'spill:diff', retrievalHint: 'read spill' }))
     const ctx = {
       effect(callback: () => unknown) { return callback() },
       tools: { register(value: typeof definition) { definition = value; return () => undefined } },
@@ -38,7 +39,7 @@ describe('edit_ranges publication boundary', () => {
       sandboxPolicy: { resolve: vi.fn((input: { mode?: string }) => ({ mode: input.mode ?? 'workspace-write', network: 'restricted' })) },
       waterfall: vi.fn(async () => ({ kind: 'replaceIfVersion', version: FsVersion('v1') })),
       emit: vi.fn(),
-      spillStore: { saveText: vi.fn() },
+      spillStore: { saveText },
     } as unknown as Context
     const all = Config({})
     const observations = new ObservationStore(1_024)
@@ -54,9 +55,11 @@ describe('edit_ranges publication boundary', () => {
       agent: { session: { id: 'session-a', header: { cwd: 'C:\\workspace' } } },
     } as unknown as ToolRunContext
     const result = await definition!.execute({
-      file: 'sample.ts', version, edits: [{ kind: 'replace', startLine: 2, endLine: 2, replacement: 'B' }],
+      file: 'sample.ts', version, edits: [{ kind: 'replace', startLine: 2, endLine: 2, replacement: 'B'.repeat(500) }],
     }, exec) as { applied: boolean; landedExact: boolean; intendedVersion: string; newVersion?: string; postWriteWarning?: string; diagnostics: { available: boolean; fresh: boolean }; resultBytes: number; resultTruncated: boolean; limitReasons: string[] }
     expect(writeText).toHaveBeenCalledOnce()
+    expect(saveText).toHaveBeenCalledOnce()
+    expect(saveText.mock.invocationCallOrder[0]).toBeLessThan(writeText.mock.invocationCallOrder[0]!)
     expect(result.applied).toBe(true)
     expect(result.landedExact).toBe(false)
     expect(result.intendedVersion).toBeTypeOf('string')
