@@ -6,8 +6,11 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { Config } from '../src/config.js'
 import { applyAstGrepTool, parseMatch, terminateAndConfirm, withAbort } from '../src/ast/ast-grep-tool.js'
 
-const root: FsTarget = { targetKey: FsTargetKey('root'), displayPath: 'C:\\workspace' }
-const file: FsTarget = { targetKey: FsTargetKey('file'), displayPath: 'C:\\workspace\\sample.ts' }
+const workspacePath = process.platform === 'win32' ? 'C:\\workspace' : '/workspace'
+const samplePath = process.platform === 'win32' ? 'C:\\workspace\\sample.ts' : '/workspace/sample.ts'
+const astGrepPath = process.platform === 'win32' ? 'C:\\fake\\ast-grep.exe' : '/fake/ast-grep'
+const root: FsTarget = { targetKey: FsTargetKey('root'), displayPath: workspacePath }
+const file: FsTarget = { targetKey: FsTargetKey('file'), displayPath: samplePath }
 
 describe('ast_grep immutable snapshot execution', () => {
   it('feeds provider-read bytes over stdin and never passes the workspace path to ast-grep', async () => {
@@ -26,7 +29,7 @@ describe('ast_grep immutable snapshot execution', () => {
       tools: { register(value: typeof definition) { definition = value; return () => undefined } },
       fs: {
         lstat: vi.fn(async () => ({ type: 'file', version: FsVersion('v1'), size: 17 })),
-        resolve: vi.fn(async (path: string) => path === 'C:\\workspace' ? root : file),
+        resolve: vi.fn(async (path: string) => path === workspacePath ? root : file),
         stat: vi.fn(async (target: FsTarget) => ({ type: target.targetKey === root.targetKey ? 'directory' : 'file', version: FsVersion('v1'), size: 17 })),
         contains: vi.fn(() => true),
         processPath: vi.fn((target: FsTarget) => target.displayPath),
@@ -53,11 +56,11 @@ describe('ast_grep immutable snapshot execution', () => {
       sandbox: { confine: vi.fn((argv: string[]) => ({ argv, enforcement: process.platform === 'win32' ? 'partial' : 'full' })) },
     } as unknown as Context
     const config = Config({}).ast
-    config.executable = 'C:\\fake\\ast-grep.exe'
+    config.executable = astGrepPath
     const dispose = applyAstGrepTool(ctx, config, 8_192, 30_000, 4, true, true)
     const exec = {
       callId: 'call-ast', signal: new AbortController().signal,
-      agent: { session: { id: 'session-a', header: { cwd: 'C:\\workspace' } } },
+      agent: { session: { id: 'session-a', header: { cwd: workspacePath } } },
     } as unknown as ToolRunContext
     const result = await definition!.execute({ pattern: 'const $A = $B', paths: ['sample.ts'], language: 'ts' }, exec) as { matches: unknown[] }
     expect(result.matches).toHaveLength(1)
@@ -75,7 +78,7 @@ describe('ast_grep immutable snapshot execution', () => {
       tools: { register(value: typeof definition) { definition = value; return () => undefined } },
       fs: {
         lstat: vi.fn(async () => ({ type: 'file', version: FsVersion('v1'), size: 17 })),
-        resolve: vi.fn(async (path: string) => path === 'C:\\workspace' ? root : file),
+        resolve: vi.fn(async (path: string) => path === workspacePath ? root : file),
         stat: vi.fn(async (target: FsTarget) => ({ type: target.targetKey === root.targetKey ? 'directory' : 'file', version: FsVersion('v1'), size: 17 })),
         contains: vi.fn(() => true),
         processPath: vi.fn((target: FsTarget) => target.displayPath),
@@ -87,11 +90,11 @@ describe('ast_grep immutable snapshot execution', () => {
       sandbox: { confine: vi.fn((argv: string[]) => ({ argv, enforcement: 'partial' })) },
     } as unknown as Context
     const config = Config({}).ast
-    config.executable = 'C:\\fake\\ast-grep.exe'
+    config.executable = astGrepPath
     const dispose = applyAstGrepTool(ctx, config, 8_192, 30_000, 4, false, false)
     const exec = {
       callId: 'call-ast-partial-denied', signal: new AbortController().signal,
-      agent: { session: { id: 'session-a', header: { cwd: 'C:\\workspace' } } },
+      agent: { session: { id: 'session-a', header: { cwd: workspacePath } } },
     } as unknown as ToolRunContext
     await expect(definition!.execute({ pattern: 'const $A = $B', paths: ['sample.ts'], language: 'ts' }, exec))
       .rejects.toThrow(/requires full read-only process confinement/u)
