@@ -55,7 +55,7 @@ describe('edit_ranges publication boundary', () => {
     } as unknown as ToolRunContext
     const result = await definition!.execute({
       file: 'sample.ts', version, edits: [{ kind: 'replace', startLine: 2, endLine: 2, replacement: 'B' }],
-    }, exec) as { applied: boolean; landedExact: boolean; intendedVersion: string; newVersion?: string; postWriteWarning?: string; diagnostics: { available: boolean; fresh: boolean } }
+    }, exec) as { applied: boolean; landedExact: boolean; intendedVersion: string; newVersion?: string; postWriteWarning?: string; diagnostics: { available: boolean; fresh: boolean }; resultBytes: number; resultTruncated: boolean; limitReasons: string[] }
     expect(writeText).toHaveBeenCalledOnce()
     expect(result.applied).toBe(true)
     expect(result.landedExact).toBe(false)
@@ -64,5 +64,7 @@ describe('edit_ranges publication boundary', () => {
     expect(result.diagnostics).toMatchObject({ available: false, fresh: false })
     expect(diagnosticsAfterWrite).not.toHaveBeenCalled()
     expect(result.postWriteWarning).toMatch(/committed.*verification failed/u)
+    expect(result.resultBytes).toBeLessThanOrEqual(all.inlineMaxBytes)
+    expect(result.limitReasons).toEqual([...result.limitReasons].sort())
   })
 })

@@ -158,6 +158,24 @@ describe('live coding-tools Settings', () => {
     expect(state.definitions.size).toBe(0)
   })
 
+  it('replaces the complete generation when Windows confinement policy changes', async () => {
+    const state = harness()
+    await apply(state.ctx, Config({}))
+    await flush()
+    const previousAst = state.definitions.get('ast_grep')
+    const previousLsp = state.definitions.get('lsp')
+
+    await state.publish(Config({
+      processPolicy: { allowWindowsPartialReadOnlyProcessConfinement: true },
+    }))
+
+    expect(state.definitions.get('ast_grep')).toBeDefined()
+    expect(state.definitions.get('ast_grep')).not.toBe(previousAst)
+    expect(state.definitions.get('lsp')).toBeDefined()
+    expect(state.definitions.get('lsp')).not.toBe(previousLsp)
+    await state.dispose()
+  })
+
   it('rejects plugin startup when the initial generation cannot register', async () => {
     const state = harness()
     state.reject('ast_grep')

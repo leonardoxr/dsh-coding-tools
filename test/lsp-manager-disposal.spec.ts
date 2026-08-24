@@ -7,7 +7,7 @@ import type { LanguageServer } from '../src/lsp/language-server.js'
 describe('LSP manager disposal', () => {
   it('rejects and retains ownership when a server cannot quiesce', async () => {
     const all = Config({})
-    const manager = new LspManager({} as Context, all.lsp, all.codeRead)
+    const manager = new LspManager({} as Context, all.lsp)
     const failure = new Error('language server process tree did not quiesce')
     const server = { dispose: vi.fn(async () => { throw failure }) } as unknown as LanguageServer
     const internals = manager as unknown as { servers: Map<string, LanguageServer>; failedDisposals: Set<LanguageServer> }

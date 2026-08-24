@@ -6,6 +6,7 @@ export interface CodeReadConfig {
   defaultLines: number
   maxLines: number
   maxBytes: number
+  maxFileBytes: number
   snapshotMaxBytes: number
 }
 
@@ -61,6 +62,10 @@ export interface ApprovalConfig {
   processStart: boolean
 }
 
+export interface ProcessPolicyConfig {
+  allowWindowsPartialReadOnlyProcessConfinement: boolean
+}
+
 export interface DebugConfig {
   enabled: boolean
 }
@@ -70,6 +75,7 @@ export interface Config {
   cursorTtlMs: number
   maxCursors: number
   approvals: ApprovalConfig
+  processPolicy: ProcessPolicyConfig
   codeRead: CodeReadConfig
   versionedEdit: VersionedEditConfig
   ast: AstConfig
@@ -82,11 +88,16 @@ const approvalDefaults: ApprovalConfig = {
   processStart: true,
 }
 
+const processPolicyDefaults: ProcessPolicyConfig = {
+  allowWindowsPartialReadOnlyProcessConfinement: false,
+}
+
 const codeReadDefaults: CodeReadConfig = {
   enabled: true,
   defaultLines: 200,
   maxLines: 2_000,
   maxBytes: 262_144,
+  maxFileBytes: 16_777_216,
   snapshotMaxBytes: 67_108_864,
 }
 
@@ -140,19 +151,25 @@ const LspServerSchema: Schema<LspServerConfig> = Schema.object({
 })
 
 export const Config: Schema<Config> = Schema.object({
-  inlineMaxBytes: positiveInteger(1_048_576).default(8_192),
+  inlineMaxBytes: Schema.number().min(1_024).max(1_048_576).step(1).default(8_192),
   cursorTtlMs: positiveInteger(3_600_000).default(300_000),
   maxCursors: positiveInteger(10_000).default(256),
   approvals: Schema.object({
     editRanges: Schema.boolean().description('Require one-shot user approval before edit_ranges writes.').default(approvalDefaults.editRanges),
     processStart: Schema.boolean().description('Require one-shot user approval before ast_grep or LSP process startup.').default(approvalDefaults.processStart),
   }).default(approvalDefaults),
+  processPolicy: Schema.object({
+    allowWindowsPartialReadOnlyProcessConfinement: Schema.boolean()
+      .description('Windows only: allow ast_grep and LSP under DSH partial restricted-token read-only confinement. This weakens write isolation and is suitable only for trusted repositories and executables.')
+      .default(processPolicyDefaults.allowWindowsPartialReadOnlyProcessConfinement),
+  }).default(processPolicyDefaults),
   codeRead: Schema.object({
     enabled: Schema.boolean().description('Expose code_read to agents after restart.').default(codeReadDefaults.enabled),
     defaultLines: positiveInteger(20_000).default(codeReadDefaults.defaultLines),
     maxLines: positiveInteger(20_000).default(codeReadDefaults.maxLines),
-    maxBytes: positiveInteger(67_108_864).default(codeReadDefaults.maxBytes),
-    snapshotMaxBytes: positiveInteger(536_870_912).default(codeReadDefaults.snapshotMaxBytes),
+    maxBytes: Schema.number().min(1_024).max(67_108_864).step(1).description('Maximum UTF-8 content returned by one code_read call.').default(codeReadDefaults.maxBytes),
+    maxFileBytes: positiveInteger(536_870_912).description('Maximum complete file size read for exact hashing, editing, and code_read windows.').default(codeReadDefaults.maxFileBytes),
+    snapshotMaxBytes: positiveInteger(536_870_912).description('Aggregate retained exact-snapshot budget for conflict context.').default(codeReadDefaults.snapshotMaxBytes),
   }).default(codeReadDefaults),
   versionedEdit: Schema.object({
     enabled: Schema.boolean().description('Expose edit_ranges to agents after restart; requires code_read.').default(versionedEditDefaults.enabled),
@@ -206,6 +223,21 @@ export function assertConfig(config: Config): void {
   }
   if (config.codeRead.defaultLines > config.codeRead.maxLines) {
     throw new Error('dsh-coding-tools: codeRead.defaultLines must not exceed codeRead.maxLines')
+  }
+  if (config.codeRead.maxBytes > config.codeRead.maxFileBytes) {
+    throw new Error('dsh-coding-tools: codeRead.maxBytes must not exceed codeRead.maxFileBytes')
+  }
+  if (config.codeRead.maxFileBytes > config.codeRead.snapshotMaxBytes) {
+    throw new Error('dsh-coding-tools: codeRead.maxFileBytes must not exceed codeRead.snapshotMaxBytes')
+  }
+  if (config.versionedEdit.enabled && config.inlineMaxBytes < 2_048) {
+    throw new Error('dsh-coding-tools: inlineMaxBytes must be at least 2048 when edit_ranges is enabled')
+  }
+  if (config.lsp.enabled && config.inlineMaxBytes < 4_096) {
+    throw new Error('dsh-coding-tools: inlineMaxBytes must be at least 4096 when LSP is enabled')
+  }
+  if (config.ast.grepEnabled && config.inlineMaxBytes < 8_192) {
+    throw new Error('dsh-coding-tools: inlineMaxBytes must be at least 8192 when ast_grep is enabled')
   }
   if (config.inlineMaxBytes > config.ast.maxOutputBytes) {
     throw new Error('dsh-coding-tools: inlineMaxBytes must not exceed ast.maxOutputBytes')

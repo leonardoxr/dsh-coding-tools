@@ -17,6 +17,11 @@ export interface CursorPage<T, M> {
   nextCursor?: string
 }
 
+export interface CursorPageBudget<T, M> {
+  maxBytes: number
+  measure(page: CursorPage<T, M>): number
+}
+
 export class CursorStore<T, M> {
   private readonly entries = new Map<string, CursorEntry<T, M>>()
   private retainedBytes = 0
@@ -28,7 +33,7 @@ export class CursorStore<T, M> {
     private readonly maxItems = 50_000,
   ) {}
 
-  firstPage(owner: string, query: string, items: T[], metadata: M, limit: number): CursorPage<T, M> {
+  firstPage(owner: string, query: string, items: T[], metadata: M, limit: number, budget?: CursorPageBudget<T, M>): CursorPage<T, M> {
     this.prune()
     if (items.length > this.maxItems) fail('cursor item quota exceeded', 'CODING_LIMIT_EXCEEDED')
     let bytes: number
@@ -38,30 +43,31 @@ export class CursorStore<T, M> {
       fail('cursor result is not serializable', 'CODING_INTERNAL')
     }
     if (bytes > this.maxBytes) fail('cursor byte quota exceeded', 'CODING_LIMIT_EXCEEDED')
-    const pageItems = items.slice(0, limit)
-    if (pageItems.length >= items.length) return { items: pageItems, metadata }
+    const token = randomBytes(24).toString('base64url')
+    const page = this.selectPage(items, 0, limit, metadata, token, budget)
+    if (page.nextOffset >= items.length) return { items: page.items, metadata }
     while (this.entries.size >= this.maxEntries || this.retainedBytes + bytes > this.maxBytes) {
       const oldest = this.entries.keys().next().value as string | undefined
       if (oldest === undefined) break
       this.delete(oldest)
     }
-    const token = randomBytes(24).toString('base64url')
     this.entries.set(token, {
-      owner, query, items, offset: pageItems.length, metadata, bytes, expiresAt: Date.now() + this.ttlMs,
+      owner, query, items, offset: page.nextOffset, metadata, bytes, expiresAt: Date.now() + this.ttlMs,
     })
     this.retainedBytes += bytes
-    return { items: pageItems, metadata, nextCursor: token }
+    return { items: page.items, metadata, nextCursor: token }
   }
 
-  nextPage(owner: string, query: string, cursor: string, limit: number): CursorPage<T, M> {
+  nextPage(owner: string, query: string, cursor: string, limit: number, budget?: CursorPageBudget<T, M>): CursorPage<T, M> {
     this.prune()
     const entry = this.entries.get(cursor)
     if (entry === undefined) fail('cursor is invalid or expired; rerun the query', 'CODING_INVALID_INPUT')
     if (entry.owner !== owner || entry.query !== query) {
       fail('cursor does not belong to this session and exact query', 'CODING_WORKSPACE_DENIED')
     }
-    const items = entry.items.slice(entry.offset, entry.offset + limit)
-    entry.offset += items.length
+    const page = this.selectPage(entry.items, entry.offset, limit, entry.metadata, cursor, budget)
+    const items = page.items
+    entry.offset = page.nextOffset
     entry.expiresAt = Date.now() + this.ttlMs
     this.entries.delete(cursor)
     if (entry.offset < entry.items.length) this.entries.set(cursor, entry)
@@ -72,6 +78,34 @@ export class CursorStore<T, M> {
   clear(): void {
     this.entries.clear()
     this.retainedBytes = 0
+  }
+
+  private selectPage(items: readonly T[], offset: number, limit: number, metadata: M, token: string, budget?: CursorPageBudget<T, M>): { items: T[]; nextOffset: number } {
+    const end = Math.min(items.length, offset + limit)
+    if (budget === undefined) return { items: items.slice(offset, end), nextOffset: end }
+    const selected: T[] = []
+    if (offset >= end) {
+      let bytes: number
+      try { bytes = budget.measure({ items: [], metadata }) } catch { fail('cursor page is not serializable', 'CODING_INTERNAL') }
+      if (bytes > budget.maxBytes) fail('cursor page metadata exceeds the configured byte quota', 'CODING_LIMIT_EXCEEDED')
+      return { items: selected, nextOffset: offset }
+    }
+    for (let index = offset; index < end; index += 1) {
+      const candidate = [...selected, items[index] as T]
+      const hasMore = index + 1 < items.length
+      let bytes: number
+      try {
+        bytes = budget.measure({ items: candidate, metadata, ...(hasMore ? { nextCursor: token } : {}) })
+      } catch {
+        fail('cursor page is not serializable', 'CODING_INTERNAL')
+      }
+      if (bytes > budget.maxBytes) break
+      selected.push(items[index] as T)
+    }
+    if (selected.length === 0 && offset < items.length) {
+      fail(`cursor page byte quota ${budget.maxBytes} is too small for one normalized item`, 'CODING_LIMIT_EXCEEDED')
+    }
+    return { items: selected, nextOffset: offset + selected.length }
   }
 
   private delete(token: string): void {

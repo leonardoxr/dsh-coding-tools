@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.6 - 2026-08-24
+
+- Add an explicit, default-off native-Windows compatibility policy for DSH-reported partial restricted-token confinement of `ast_grep` and configured LSP servers.
+- Surface persistent and per-launch warnings for Everyone ACL, NTFS hard-link, FAT-class volume, read, network, and process-visibility limitations.
+- Order multi-field live settings saves so approval tightening precedes protected feature enablement while reduced isolation and approval opt-outs land last.
+- Synchronize complete stable files for every file-backed LSP action under an independent document budget; never report diagnostics from a truncated source prefix.
+- Deduplicate, deterministically sort, item-cap, and UTF-8-byte-page LSP and ast-grep results with explicit counts and concrete incomplete-coverage causes.
+- Separate code_read complete-file, returned-content, and aggregate snapshot budgets; authorize edits only for complete lines present in the canonical bounded result.
+- Bound post-commit edit results and diff previews without weakening exact-version atomic writes, and retain safe completed ast-grep records when subprocess collection becomes lossy.
+
 ## 0.1.5 - 2026-08-23
 
 - Apply availability and approval Settings live without restarting DSH Web.

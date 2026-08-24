@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { boundDiagnostics, isFreshDiagnosticSnapshot, readOnlyServerRequest, type DiagnosticSnapshot } from '../src/lsp/language-server.js'
 
 function snapshot(input: Partial<DiagnosticSnapshot> = {}): DiagnosticSnapshot {
-  return { uri: 'file:///workspace/a.ts', version: 2, sequence: 4, versioned: true, diagnostics: [], bytes: 2, truncated: false, ...input }
+  return {
+    uri: 'file:///workspace/a.ts', version: 2, sequence: 4, versioned: true, diagnostics: [], bytes: 2, truncated: false,
+    totalDiagnostics: 0, duplicateDiagnosticsRemoved: 0, itemLimitHit: false, byteLimitHit: false, serializationDrops: 0,
+    ...input,
+  }
 }
 
 describe('read-only LSP policy', () => {
@@ -16,7 +20,8 @@ describe('read-only LSP policy', () => {
     const result = boundDiagnostics([{ message: 'x'.repeat(100) }, { message: 'small' }], 10, 32)
     expect(result.truncated).toBe(true)
     expect(result.bytes).toBeLessThanOrEqual(32)
-    expect(result.diagnostics).toHaveLength(0)
+    expect(result.diagnostics).toEqual([{ message: 'small' }])
+    expect(result.byteLimitHit).toBe(true)
   })
 
   it('never certifies versionless or stale diagnostics as fresh', () => {

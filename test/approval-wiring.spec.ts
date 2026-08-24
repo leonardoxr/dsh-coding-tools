@@ -3,13 +3,16 @@ import type { Context } from '@deepseek-ai/cordis'
 
 const captures = vi.hoisted(() => ({
   astApproval: undefined as boolean | undefined,
+  astPartial: undefined as boolean | undefined,
   editApproval: undefined as boolean | undefined,
   lspApproval: undefined as boolean | undefined,
+  lspPartial: undefined as boolean | undefined,
 }))
 
 vi.mock('../src/ast/ast-grep-tool.js', () => ({
   applyAstGrepTool: (...args: unknown[]) => {
     captures.astApproval = args[5] as boolean
+    captures.astPartial = args[6] as boolean
     return async () => undefined
   },
 }))
@@ -28,7 +31,8 @@ vi.mock('../src/edit/edit-ranges-tool.js', () => ({
 vi.mock('../src/lsp/lsp-manager.js', () => ({
   LspManager: class {
     constructor(...args: unknown[]) {
-      captures.lspApproval = args[3] as boolean
+      captures.lspApproval = args[2] as boolean
+      captures.lspPartial = args[3] as boolean
     }
 
     diagnosticsAfterWrite(): Promise<undefined> { return Promise.resolve(undefined) }
@@ -47,6 +51,7 @@ describe('approval Settings lifecycle wiring', () => {
     const base = Config({})
     const selected = Config({
       approvals: { editRanges: false, processStart: false },
+      processPolicy: { allowWindowsPartialReadOnlyProcessConfinement: true },
     })
     const ctx = {
       fs: { sandboxMode: 'workspace-write' },
@@ -59,8 +64,10 @@ describe('approval Settings lifecycle wiring', () => {
 
     expect(captures).toEqual({
       astApproval: false,
+      astPartial: true,
       editApproval: false,
       lspApproval: false,
+      lspPartial: true,
     })
   })
 })

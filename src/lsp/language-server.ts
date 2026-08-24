@@ -33,6 +33,11 @@ export interface DiagnosticSnapshot {
   diagnostics: unknown[]
   bytes: number
   truncated: boolean
+  totalDiagnostics: number
+  duplicateDiagnosticsRemoved: number
+  itemLimitHit: boolean
+  byteLimitHit: boolean
+  serializationDrops: number
 }
 
 interface DiagnosticWaiter {
@@ -42,24 +47,44 @@ interface DiagnosticWaiter {
   timer: ReturnType<typeof setTimeout>
 }
 
-export function boundDiagnostics(values: unknown[], maxItems: number, maxBytes: number): { diagnostics: unknown[]; bytes: number; truncated: boolean } {
+export interface BoundedDiagnostics {
+  diagnostics: unknown[]
+  bytes: number
+  truncated: boolean
+  totalDiagnostics: number
+  duplicateDiagnosticsRemoved: number
+  itemLimitHit: boolean
+  byteLimitHit: boolean
+  serializationDrops: number
+}
+
+export function boundDiagnostics(values: unknown[], maxItems: number, maxBytes: number): BoundedDiagnostics {
+  const serializable = new Map<string, unknown>()
+  let duplicateDiagnosticsRemoved = 0
+  let serializationDrops = 0
+  for (const value of values) {
+    let serialized: string | undefined
+    try { serialized = JSON.stringify(value) } catch { serializationDrops += 1; continue }
+    if (serialized === undefined) { serializationDrops += 1; continue }
+    if (serializable.has(serialized)) duplicateDiagnosticsRemoved += 1
+    else serializable.set(serialized, value)
+  }
+  const ordered = [...serializable.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
   const diagnostics: unknown[] = []
   let bytes = 2
-  let truncated = values.length > maxItems
-  for (const value of values.slice(0, maxItems)) {
-    let serialized: string
-    try {
-      serialized = JSON.stringify(value)
-    } catch {
-      truncated = true
-      continue
-    }
+  let byteLimitHit = false
+  for (const [serialized, value] of ordered.slice(0, maxItems)) {
     const addition = Buffer.byteLength(serialized, 'utf8') + (diagnostics.length === 0 ? 0 : 1)
-    if (bytes + addition > maxBytes) { truncated = true; break }
+    if (bytes + addition > maxBytes) { byteLimitHit = true; continue }
     diagnostics.push(value)
     bytes += addition
   }
-  return { diagnostics, bytes: Math.min(bytes, maxBytes), truncated }
+  const itemLimitHit = ordered.length > maxItems
+  const truncated = itemLimitHit || byteLimitHit || serializationDrops > 0
+  return {
+    diagnostics, bytes: Math.min(bytes, maxBytes), truncated, totalDiagnostics: ordered.length,
+    duplicateDiagnosticsRemoved, itemLimitHit, byteLimitHit, serializationDrops,
+  }
 }
 
 export function isFreshDiagnosticSnapshot(snapshot: DiagnosticSnapshot | undefined, expectedVersion: number, minimumSequence: number): snapshot is DiagnosticSnapshot {
@@ -145,6 +170,7 @@ export class LanguageServer {
     serverConfig: LspServerConfig
     config: LspConfig
     approvalRequired: boolean
+    allowWindowsPartialReadOnlyProcessConfinement: boolean
     lifecycleSignal: AbortSignal
     onIdle(server: LanguageServer): void
     onFatal(server: LanguageServer, error: Error): void
@@ -164,6 +190,7 @@ export class LanguageServer {
       signal: startupSignal,
       maxOutputBytes: input.config.maxFrameBytes,
       approvalRequired: input.approvalRequired,
+      allowWindowsPartialReadOnlyProcessConfinement: input.allowWindowsPartialReadOnlyProcessConfinement,
     })
     const handle = input.ctx.subprocess.spawn({
       argv: plan.argv,
@@ -405,6 +432,11 @@ export class LanguageServer {
       diagnostics: bounded.diagnostics,
       bytes: bounded.bytes,
       truncated: bounded.truncated,
+      totalDiagnostics: bounded.totalDiagnostics,
+      duplicateDiagnosticsRemoved: bounded.duplicateDiagnosticsRemoved,
+      itemLimitHit: bounded.itemLimitHit,
+      byteLimitHit: bounded.byteLimitHit,
+      serializationDrops: bounded.serializationDrops,
     }
     this.deleteDiagnostics(value.uri)
     while (this.diagnostics.size >= this.config.maxEventQueue

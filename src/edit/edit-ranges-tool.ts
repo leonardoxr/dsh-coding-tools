@@ -4,6 +4,7 @@ import { approveEscalation, escalationHintMarker, sandboxDenialMarker, validateE
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { CodeReadConfig, VersionedEditConfig } from '../config.js'
 import { assertInput, fail, throwIfAborted } from '../errors.js'
+import { capUtf8 } from '../render.js'
 import { directToolExecution, type ToolExecutionScope } from '../services/tool-generation.js'
 import { ownerId, resolveWorkspaceFile, revalidateWorkspaceTarget } from '../services/workspace-authority.js'
 import type { ObservationStore } from './observations.js'
@@ -15,6 +16,7 @@ export interface EditDiagnostics {
   complete: boolean
   reason?: string
   total: number
+  retained?: number
   errors: number
   warnings: number
   fresh: boolean
@@ -33,9 +35,45 @@ function assertKnownKeys(value: Record<string, unknown>, allowed: readonly strin
 
 function truncateUtf8(value: string, maxBytes: number): { text: string; truncated: boolean } {
   if (Buffer.byteLength(value, 'utf8') <= maxBytes) return { text: value, truncated: false }
-  let text = value
-  while (text.length > 0 && Buffer.byteLength(text + '\n…', 'utf8') > maxBytes) text = text.slice(0, -1)
-  return { text: text + '\n…', truncated: true }
+  return { text: capUtf8(value, maxBytes), truncated: true }
+}
+
+interface EditResult {
+  file: string
+  applied: boolean
+  landedExact: boolean
+  postWriteWarning?: string
+  oldVersion: string
+  intendedVersion: string
+  newVersion?: string
+  changedLines: number
+  changedBytes: number
+  diffPreview: string
+  diffTruncated: boolean
+  diffBytes: number
+  diffDigest: string
+  diffLocator?: string
+  diffRetrievalHint?: string
+  diagnostics?: EditDiagnostics
+  resultBytes: number
+  resultTruncated: boolean
+  limitReasons: string[]
+}
+
+function renderEditResult(value: EditResult): string {
+  const lines = [
+    value.file + ': applied=' + value.applied + ', landedExact=' + value.landedExact + '; ' + value.oldVersion + ' -> ' + (value.newVersion ?? 'unverified') + ' (intended ' + value.intendedVersion + '); ' + value.changedLines + ' changed lines, ' + value.changedBytes + ' changed bytes',
+    ...(value.postWriteWarning === undefined ? [] : ['post-write warning: ' + value.postWriteWarning]),
+    value.diffPreview,
+    ...(value.diffLocator === undefined ? [] : ['full diff: ' + value.diffLocator + ' (' + (value.diffRetrievalHint ?? 'use the locator') + ')']),
+    ...(value.diagnostics === undefined ? [] : ['diagnostics: available=' + value.diagnostics.available + ', ' + value.diagnostics.errors + ' errors, ' + value.diagnostics.warnings + ' warnings (fresh=' + value.diagnostics.fresh + ')' + (value.diagnostics.reason === undefined ? '' : '; ' + value.diagnostics.reason)]),
+    ...(value.resultTruncated ? ['result limited: ' + value.limitReasons.join(', ')] : []),
+  ]
+  return lines.join('\n')
+}
+
+function editResultBytes(value: EditResult): number {
+  return Math.max(Buffer.byteLength(JSON.stringify(value), 'utf8'), Buffer.byteLength(renderEditResult(value), 'utf8'))
 }
 
 export async function resolveMutationPolicy(
@@ -165,6 +203,11 @@ export function applyEditRangesTool(
           changedBytes: { type: 'integer', required: true },
           diffPreview: { type: 'string', required: true },
           diffTruncated: { type: 'boolean', required: true },
+          diffBytes: { type: 'integer', required: true },
+          diffDigest: { type: 'string', required: true },
+          resultBytes: { type: 'integer', required: true },
+          resultTruncated: { type: 'boolean', required: true },
+          limitReasons: { type: 'array', required: true, items: { type: 'string' } },
           diffLocator: { type: 'string' },
           diffRetrievalHint: { type: 'string' },
           diagnostics: {
@@ -175,6 +218,7 @@ export function applyEditRangesTool(
               complete: { type: 'boolean', required: true },
               reason: { type: 'string' },
               total: { type: 'integer', required: true },
+              retained: { type: 'integer' },
               errors: { type: 'integer', required: true },
               warnings: { type: 'integer', required: true },
               fresh: { type: 'boolean', required: true },
@@ -184,13 +228,7 @@ export function applyEditRangesTool(
       },
       render: (_args, value) => [{
         type: 'text',
-        text: [
-          `${value.file}: applied=${value.applied}, landedExact=${value.landedExact}; ${value.oldVersion} -> ${value.newVersion ?? 'unverified'} (intended ${value.intendedVersion}); ${value.changedLines} changed lines, ${value.changedBytes} changed bytes`,
-          ...(value.postWriteWarning === undefined ? [] : [`post-write warning: ${value.postWriteWarning}`]),
-          value.diffPreview,
-          ...(value.diffLocator === undefined ? [] : [`full diff: ${value.diffLocator} (${value.diffRetrievalHint ?? 'use the locator'})`]),
-          ...(value.diagnostics === undefined ? [] : [`diagnostics: available=${value.diagnostics.available}, ${value.diagnostics.errors} errors, ${value.diagnostics.warnings} warnings (fresh=${value.diagnostics.fresh})${value.diagnostics.reason === undefined ? '' : `; ${value.diagnostics.reason}`}`]),
-        ].join('\n'),
+        text: renderEditResult(value as EditResult),
       }],
     },
     execute(args, exec) {
@@ -202,7 +240,7 @@ export function applyEditRangesTool(
       assertInput(args.version.length >= 22, 'version must be an exact code_read token')
       assertInput(args.edits.length >= 1 && args.edits.length <= config.maxOperations, `edits must contain 1-${config.maxOperations} operations`)
       const resolved = await resolveWorkspaceFile(ctx, exec, args.file)
-      const stable = await readStableFile(ctx, exec, resolved.target, readConfig.maxBytes, resolved.info)
+      const stable = await readStableFile(ctx, exec, resolved.target, readConfig.maxFileBytes, resolved.info)
       if (stable.version !== args.version) {
         fail(`stale file version (current ${stable.version}); reread the file`, 'CODING_STALE_VERSION')
       }
@@ -220,11 +258,30 @@ export function applyEditRangesTool(
       const newBody = applyPreparedEdits(stable.document.body, prepared)
       const intendedBytes = encodeDocumentBody(stable.document, newBody)
       if (Buffer.from(intendedBytes).equals(Buffer.from(stable.bytes))) fail('edit operations produce no byte changes', 'CODING_INVALID_INPUT')
-      if (intendedBytes.byteLength > readConfig.maxBytes) {
-        fail(`resulting file exceeds the ${readConfig.maxBytes}-byte exact-version limit`, 'CODING_LIMIT_EXCEEDED')
+      if (intendedBytes.byteLength > readConfig.maxFileBytes) {
+        fail(`resulting file exceeds the ${readConfig.maxFileBytes}-byte exact-version limit`, 'CODING_LIMIT_EXCEEDED')
       }
       const fullDiff = formatOperationDiff(stable.document, prepared)
-      const preview = truncateUtf8(fullDiff, inlineMaxBytes)
+      let previewBudget = Math.max(256, Math.floor(inlineMaxBytes / 2))
+      let preview = truncateUtf8(fullDiff, previewBudget)
+      const intendedVersion = digestBytes(intendedBytes)
+      const diffDigest = digestBytes(Buffer.from(fullDiff, 'utf8'))
+      let minimumEvidence: EditResult = {
+        file: resolved.displayPath, applied: true, landedExact: false, postWriteWarning: 'x'.repeat(128),
+        oldVersion: args.version, intendedVersion, newVersion: intendedVersion,
+        changedLines: prepared.reduce((total, edit) => total + edit.changedLines, 0), changedBytes,
+        diffPreview: truncateUtf8(fullDiff, 256).text, diffTruncated: true,
+        diffBytes: Buffer.byteLength(fullDiff, 'utf8'), diffDigest,
+        resultBytes: 0, resultTruncated: true, limitReasons: ['result_metadata_bytes'],
+      }
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const next = editResultBytes(minimumEvidence)
+        if (next === minimumEvidence.resultBytes) break
+        minimumEvidence = { ...minimumEvidence, resultBytes: next }
+      }
+      assertInput(minimumEvidence.resultBytes <= inlineMaxBytes, 'configured edit_ranges result byte limit is too small for guaranteed post-commit evidence')
+      let spill: { locator: string; retrievalHint: string } | undefined
+      let spillUnavailable = false
 
       const sandboxPolicy = await resolveMutationPolicy(ctx, exec, {
         ...(args.sandbox_permissions === undefined ? {} : { sandboxPermissions: args.sandbox_permissions }),
@@ -237,6 +294,19 @@ export function applyEditRangesTool(
         ].join(' '),
       })
       throwIfAborted(exec.signal)
+      if (preview.truncated && exec.agent !== undefined) {
+        try {
+          const saved = await ctx.spillStore.saveText({
+            owner: { sessionId: exec.agent.session.id },
+            source: { toolName: 'edit_ranges', callId: exec.callId, label: 'diff' },
+            suggestedName: 'edit_ranges.diff',
+            content: fullDiff,
+          })
+          spill = { locator: String(saved.locator), retrievalHint: saved.retrievalHint }
+        } catch {
+          spillUnavailable = true
+        }
+      }
       const current = await revalidateWorkspaceTarget(ctx, exec, args.file, stable.target)
       const intent = await ctx.waterfall('fs/write-intent', current.target, exec, () => undefined) as FsWriteIntent | undefined
       if (intent?.kind !== 'replaceIfVersion') {
@@ -246,7 +316,6 @@ export function applyEditRangesTool(
         fail('filesystem observation policy version differs from code_read; reread the file', 'CODING_STALE_VERSION')
       }
       const newText = Buffer.from(intendedBytes).toString('utf8')
-      const intendedVersion = digestBytes(intendedBytes)
       throwIfAborted(exec.signal)
       const outcome = await ctx.fs.writeText(current.target, newText, intent, exec.signal, sandboxPolicy)
       let landedVersion: string | undefined
@@ -254,9 +323,12 @@ export function applyEditRangesTool(
       let landedProviderVersion = outcome.version
       let landedExact = false
       let postWriteWarning: string | undefined
-      const warn = (message: string) => { postWriteWarning = postWriteWarning === undefined ? message : `${postWriteWarning}; ${message}` }
+      const warn = (message: string) => {
+        const combined = postWriteWarning === undefined ? message : postWriteWarning + '; ' + message
+        postWriteWarning = capUtf8(combined, 1_024)
+      }
       try {
-        const landed = await readStableFile(ctx, exec, current.target, readConfig.maxBytes, {
+        const landed = await readStableFile(ctx, exec, current.target, readConfig.maxFileBytes, {
           type: 'file',
           version: outcome.version,
           size: intendedBytes.byteLength,
@@ -277,20 +349,6 @@ export function applyEditRangesTool(
       }
       observations.invalidateTarget(owner, current.target)
 
-      let spill: { locator: string; retrievalHint: string } | undefined
-      if (preview.truncated && exec.agent !== undefined) {
-        try {
-          const saved = await ctx.spillStore.saveText({
-            owner: { sessionId: exec.agent.session.id },
-            source: { toolName: 'edit_ranges', callId: exec.callId, label: 'diff' },
-            suggestedName: 'edit_ranges.diff',
-            content: fullDiff,
-          })
-          spill = { locator: String(saved.locator), retrievalHint: saved.retrievalHint }
-        } catch {
-          // The bounded preview remains valid when best-effort spill storage is unavailable.
-        }
-      }
       let diagnostics: EditDiagnostics | undefined
       if (config.diagnosticsOnWrite && diagnosticsAfterWrite !== undefined) {
         if (!landedExact || landedText === undefined) {
@@ -304,21 +362,78 @@ export function applyEditRangesTool(
           }
         }
       }
-      return {
-        file: resolved.displayPath,
-        applied: true,
-        landedExact,
-        ...(postWriteWarning === undefined ? {} : { postWriteWarning }),
-        oldVersion: args.version,
-        intendedVersion,
-        ...(landedVersion === undefined ? {} : { newVersion: landedVersion }),
-        changedLines: prepared.reduce((total, edit) => total + edit.changedLines, 0),
-        changedBytes,
-        diffPreview: preview.text,
-        diffTruncated: preview.truncated,
-        ...(spill === undefined ? {} : { diffLocator: spill.locator, diffRetrievalHint: spill.retrievalHint }),
-        ...(diagnostics === undefined ? {} : { diagnostics }),
+      if (diagnostics?.reason !== undefined) diagnostics = { ...diagnostics, reason: capUtf8(diagnostics.reason, 512) }
+      let effectiveSpill = spill
+      const limitReasons: string[] = []
+      if (preview.truncated) limitReasons.push('diff_preview_bytes')
+      if (spillUnavailable) limitReasons.push('diff_spill_unavailable')
+      if (effectiveSpill !== undefined && Buffer.byteLength(effectiveSpill.locator, 'utf8') > 1_024) {
+        effectiveSpill = undefined
+        limitReasons.push('diff_spill_metadata_bytes')
+      } else if (effectiveSpill !== undefined) {
+        effectiveSpill = { locator: effectiveSpill.locator, retrievalHint: capUtf8(effectiveSpill.retrievalHint, 512) }
       }
+      const buildResult = (): EditResult => {
+        const reasons = [...new Set(limitReasons)].sort()
+        let result: EditResult = {
+          file: resolved.displayPath, applied: true, landedExact,
+          ...(postWriteWarning === undefined ? {} : { postWriteWarning }),
+          oldVersion: args.version, intendedVersion, ...(landedVersion === undefined ? {} : { newVersion: landedVersion }),
+          changedLines: prepared.reduce((total, edit) => total + edit.changedLines, 0), changedBytes,
+          diffPreview: preview.text, diffTruncated: preview.truncated, diffBytes: Buffer.byteLength(fullDiff, 'utf8'), diffDigest,
+          ...(effectiveSpill === undefined ? {} : { diffLocator: effectiveSpill.locator, diffRetrievalHint: effectiveSpill.retrievalHint }),
+          ...(diagnostics === undefined ? {} : { diagnostics }),
+          resultBytes: 0, resultTruncated: reasons.length > 0, limitReasons: reasons,
+        }
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const next = editResultBytes(result)
+          if (next === result.resultBytes) break
+          result = { ...result, resultBytes: next }
+        }
+        return result
+      }
+      let result = buildResult()
+      while (result.resultBytes > inlineMaxBytes && previewBudget > 256) {
+        previewBudget = Math.max(256, previewBudget - Math.max(1, result.resultBytes - inlineMaxBytes))
+        preview = truncateUtf8(fullDiff, previewBudget)
+        if (!limitReasons.includes('result_page_bytes')) limitReasons.push('result_page_bytes')
+        result = buildResult()
+      }
+      if (result.resultBytes > inlineMaxBytes && effectiveSpill?.retrievalHint !== undefined) {
+        effectiveSpill = { locator: effectiveSpill.locator, retrievalHint: '' }
+        if (!limitReasons.includes('diff_retrieval_hint_bytes')) limitReasons.push('diff_retrieval_hint_bytes')
+        result = buildResult()
+      }
+      if (result.resultBytes > inlineMaxBytes && effectiveSpill !== undefined) {
+        effectiveSpill = undefined
+        if (!limitReasons.includes('diff_spill_metadata_bytes')) limitReasons.push('diff_spill_metadata_bytes')
+        result = buildResult()
+      }
+      if (result.resultBytes > inlineMaxBytes && diagnostics?.reason !== undefined) {
+        diagnostics = { ...diagnostics, reason: capUtf8(diagnostics.reason, 64) }
+        if (!limitReasons.includes('diagnostic_reason_bytes')) limitReasons.push('diagnostic_reason_bytes')
+        result = buildResult()
+      }
+      if (result.resultBytes > inlineMaxBytes && diagnostics !== undefined) {
+        diagnostics = undefined
+        if (!limitReasons.includes('diagnostic_metadata_bytes')) limitReasons.push('diagnostic_metadata_bytes')
+        result = buildResult()
+      }
+      if (result.resultBytes > inlineMaxBytes && postWriteWarning !== undefined) {
+        postWriteWarning = capUtf8(postWriteWarning, 128)
+        if (!limitReasons.includes('warning_bytes')) limitReasons.push('warning_bytes')
+        result = buildResult()
+      }
+      if (result.resultBytes > inlineMaxBytes) {
+        previewBudget = 256
+        preview = truncateUtf8(fullDiff, previewBudget)
+        effectiveSpill = undefined
+        diagnostics = undefined
+        postWriteWarning = postWriteWarning === undefined ? undefined : capUtf8(postWriteWarning, 128)
+        limitReasons.splice(0, limitReasons.length, 'result_metadata_bytes')
+        result = buildResult()
+      }
+      return result
       }, { preserveResultAfterAbort: true })
     },
   })), 'dsh-coding-tools.tool.edit-ranges')

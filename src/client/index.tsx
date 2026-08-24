@@ -54,6 +54,18 @@ const TOOL_TOGGLES: ToggleSpec[] = [
   },
 ]
 
+export function showWindowsPartialConfinementWarning(activeValue: boolean, draftValue: boolean): boolean {
+  return activeValue || draftValue
+}
+
+export const WINDOWS_PARTIAL_CONFINEMENT_WARNING = 'Security warning: use only with trusted repositories and operator-configured executables. Processes are still forced through read-only policy, but Everyone-writable ACLs and NTFS hard links can weaken write isolation, and FAT-class targets outside granted roots remain writable; this backend does not isolate reads, network access, or process visibility. Full confinement remains mandatory outside native Windows.'
+
+const WINDOWS_COMPATIBILITY_TOGGLE: ToggleSpec = {
+  key: 'partialWindowsConfinement',
+  label: 'Allow reduced Windows process isolation',
+  hint: 'Native Windows only. Lets ast_grep and configured LSP servers start under DSH partial restricted-token read-only confinement.',
+}
+
 const APPROVAL_TOGGLES: ToggleSpec[] = [
   {
     key: 'editApproval',
@@ -113,6 +125,10 @@ export function CodingToolsSettingsCard({ scope }: CardProps): JSX.Element | nul
   const settings = snapshot.value
   const current = settings === undefined ? undefined : readAvailability(settings)
   const visible = draft?.value ?? current
+  const partialWarningVisible = showWindowsPartialConfinementWarning(
+    current?.partialWindowsConfinement ?? false,
+    visible?.partialWindowsConfinement ?? false,
+  )
   const dirty = draft !== null
   const disabled = !snapshot.writable || saving || visible === undefined || snapshot.revision === undefined
 
@@ -188,6 +204,16 @@ export function CodingToolsSettingsCard({ scope }: CardProps): JSX.Element | nul
                   onChange={() => toggle(spec.key)}
                 />
               ))}
+              <p className="dct-section dct-section-spaced">Windows compatibility</p>
+              <ToggleRow
+                spec={WINDOWS_COMPATIBILITY_TOGGLE}
+                value={visible.partialWindowsConfinement}
+                disabled={disabled}
+                onChange={() => toggle('partialWindowsConfinement')}
+              />
+              {partialWarningVisible ? (
+                <p className="dct-warning" role="note">{WINDOWS_PARTIAL_CONFINEMENT_WARNING}</p>
+              ) : null}
               <div className="dct-footer">
                 {error === null ? null : <p className="dct-error" role="alert">{error}</p>}
                 <button type="button" className="dct-button dct-discard" disabled={!dirty || saving} onClick={discard}>

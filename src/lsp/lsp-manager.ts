@@ -3,10 +3,11 @@ import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { FsTarget } from '@deepseek-ai/dsh-fs'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
-import type { CodeReadConfig, LspConfig, LspServerConfig } from '../config.js'
+import type { LspConfig, LspServerConfig } from '../config.js'
 import type { EditDiagnostics } from '../edit/edit-ranges-tool.js'
-import { digestBytes, readStableFile } from '../edit/text-document.js'
-import { assertInput, fail } from '../errors.js'
+import { digestBytes, readStableFile, type TextDocument } from '../edit/text-document.js'
+import { assertInput, CodingToolError, fail } from '../errors.js'
+import { capUtf8 } from '../render.js'
 import { ownerId, resolveWorkspaceFile, type WorkspaceTarget } from '../services/workspace-authority.js'
 import { LanguageServer, type DiagnosticSnapshot, type SyncedDocument } from './language-server.js'
 
@@ -27,7 +28,7 @@ export interface LspItem {
 
 interface LspPosition { line?: unknown; character?: unknown }
 interface LspRange { start?: LspPosition; end?: LspPosition }
-interface LspLocation { uri?: unknown; range?: LspRange; targetUri?: unknown; targetSelectionRange?: LspRange }
+interface LspLocation { uri?: unknown; range?: LspRange; targetUri?: unknown; targetRange?: LspRange; targetSelectionRange?: LspRange }
 interface LspSymbol { name?: unknown; kind?: unknown; detail?: unknown; range?: LspRange; selectionRange?: LspRange; location?: LspLocation; children?: unknown }
 interface LspDiagnostic { range?: LspRange; message?: unknown; severity?: unknown; code?: unknown; source?: unknown }
 
@@ -41,6 +42,7 @@ function validPosition(value: LspPosition | undefined): value is { line: number;
 
 function validRange(value: LspRange | undefined): value is { start: { line: number; character: number }; end: { line: number; character: number } } {
   return value !== undefined && validPosition(value.start) && validPosition(value.end)
+    && (value.start.line < value.end.line || (value.start.line === value.end.line && value.start.character <= value.end.character))
 }
 
 function displayPath(ctx: Context, root: FsTarget, target: FsTarget): string {
@@ -58,6 +60,63 @@ function rangeItem(file: string, range: { start: { line: number; character: numb
   }
 }
 
+export interface NormalizedLspItems {
+  items: LspItem[]
+  totalItems: number
+  duplicateItemsRemoved: number
+  invalidItemsSkipped: number
+  itemsOmitted: number
+  truncatedFields: number
+}
+
+export interface NormalizedHover {
+  text?: string
+  truncated: boolean
+}
+
+function compareText(left: string | undefined, right: string | undefined): number {
+  const a = left ?? ''
+  const b = right ?? ''
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+const diagnosticPriority: Record<string, number> = { error: 0, warning: 1, information: 2, hint: 3 }
+
+export function compareLspItems(left: LspItem, right: LspItem): number {
+  return compareText(left.file, right.file)
+    || (diagnosticPriority[left.severity ?? ''] ?? 4) - (diagnosticPriority[right.severity ?? ''] ?? 4)
+    || left.startLine - right.startLine
+    || left.startColumn - right.startColumn
+    || left.endLine - right.endLine
+    || left.endColumn - right.endColumn
+    || compareText(left.name, right.name)
+    || compareText(left.kind, right.kind)
+    || compareText(left.detail, right.detail)
+    || compareText(left.message, right.message)
+    || compareText(left.code, right.code)
+    || compareText(left.source, right.source)
+}
+
+export function normalizeLspItems(candidates: readonly LspItem[], invalidItemsSkipped: number, maxItems: number, truncatedFields = 0): NormalizedLspItems {
+  const unique = new Map<string, LspItem>()
+  let duplicateItemsRemoved = 0
+  for (const item of candidates) {
+    const key = JSON.stringify(item)
+    if (unique.has(key)) duplicateItemsRemoved += 1
+    else unique.set(key, item)
+  }
+  const ordered = [...unique.values()].sort(compareLspItems)
+  const items = ordered.slice(0, maxItems)
+  return {
+    items,
+    totalItems: ordered.length,
+    duplicateItemsRemoved,
+    invalidItemsSkipped,
+    itemsOmitted: ordered.length - items.length,
+    truncatedFields,
+  }
+}
+
 export class LspManager {
   private readonly servers = new Map<string, LanguageServer>()
   private readonly starting = new Map<string, Promise<LanguageServer>>()
@@ -71,8 +130,8 @@ export class LspManager {
   constructor(
     private readonly ctx: Context,
     private readonly config: LspConfig,
-    private readonly readConfig: CodeReadConfig,
     private readonly approvalRequired = true,
+    private readonly allowWindowsPartialReadOnlyProcessConfinement = false,
   ) {}
 
   selectProfile(file: string | undefined, explicit: string | undefined): { name: string; config: LspServerConfig } {
@@ -86,7 +145,7 @@ export class LspManager {
     const extension = extname(file).toLowerCase()
     const matches = Object.entries(this.config.servers)
       .filter(([, config]) => config.extensions.length === 0 || config.extensions.map(item => item.toLowerCase()).includes(extension))
-      .sort(([a], [b]) => a.localeCompare(b))
+      .sort(([a], [b]) => compareText(a, b))
     if (matches.length === 0) fail(`no configured LSP profile supports ${extension || '(no extension)'}`, 'CODING_UNSUPPORTED')
     if (matches.length > 1) fail(`multiple LSP profiles support ${extension}; pass profile explicitly`, 'CODING_INVALID_INPUT')
     const [name, config] = matches[0] as [string, LspServerConfig]
@@ -113,108 +172,113 @@ export class LspManager {
     }
   }
 
-  async syncResolved(server: LanguageServer, exec: ToolRunContext, resolved: WorkspaceTarget): Promise<{ synced: SyncedDocument; text: string; totalLines: number }> {
-    const stable = await readStableFile(this.ctx, exec, resolved.target, this.readConfig.maxBytes, resolved.info)
+  async syncResolved(server: LanguageServer, exec: ToolRunContext, resolved: WorkspaceTarget): Promise<{ synced: SyncedDocument; text: string; totalLines: number; sourceBytes: number; document: TextDocument }> {
+    const stable = await readStableFile(this.ctx, exec, resolved.target, this.config.maxDocumentBytes, resolved.info)
     const synced = await server.syncDocument({ target: resolved.target, text: stable.document.body, digest: stable.version })
-    return { synced, text: stable.document.body, totalLines: stable.document.lines.length }
+    return { synced, text: stable.document.body, totalLines: stable.document.lines.length, sourceBytes: stable.bytes.byteLength, document: stable.document }
   }
 
-  async locationItems(root: FsTarget, value: unknown): Promise<{ items: LspItem[]; skipped: number }> {
+  async locationItems(root: FsTarget, value: unknown, exec: ToolRunContext): Promise<NormalizedLspItems> {
     const values = value === null || value === undefined ? [] : Array.isArray(value) ? value : [value]
-    const items: LspItem[] = []
-    let skipped = 0
+    const candidates: LspItem[] = []
+    let invalidItemsSkipped = 0
     for (const raw of values) {
-      if (items.length >= this.config.maxItems) { skipped += 1; break }
       const location = raw as LspLocation
       const uri = typeof location.targetUri === 'string' ? location.targetUri : location.uri
-      const range = location.targetSelectionRange ?? location.range
-      if (typeof uri !== 'string' || !validRange(range)) { skipped += 1; continue }
-      const target = await this.targetFromUri(root, uri)
-      if (target === undefined) { skipped += 1; continue }
-      items.push(rangeItem(displayPath(this.ctx, root, target), range))
+      const range = location.targetSelectionRange ?? location.targetRange ?? location.range
+      if (typeof uri !== 'string' || !validRange(range)) { invalidItemsSkipped += 1; continue }
+      const target = await this.targetFromUri(root, uri, exec)
+      if (target === undefined) { invalidItemsSkipped += 1; continue }
+      candidates.push(rangeItem(displayPath(this.ctx, root, target), range))
     }
-    return { items, skipped }
+    return normalizeLspItems(candidates, invalidItemsSkipped, this.config.maxItems)
   }
 
-  async symbolItems(root: FsTarget, currentFile: string, value: unknown): Promise<{ items: LspItem[]; skipped: number }> {
-    const queue = value === null || value === undefined ? [] : Array.isArray(value) ? value.slice() : [value]
-    const items: LspItem[] = []
-    let skipped = 0
-    while (queue.length > 0 && items.length < this.config.maxItems) {
-      const raw = queue.shift() as LspSymbol | undefined
-      if (raw === undefined) continue
+  async symbolItems(root: FsTarget, currentFile: string, value: unknown, exec: ToolRunContext): Promise<NormalizedLspItems> {
+    const queue: unknown[] = value === null || value === undefined ? [] : Array.isArray(value) ? value.slice() : [value]
+    const candidates: LspItem[] = []
+    let invalidItemsSkipped = 0
+    let truncatedFields = 0
+    for (let index = 0; index < queue.length; index += 1) {
+      const raw = queue[index] as LspSymbol | undefined
+      if (raw === undefined || raw === null || typeof raw !== 'object') { invalidItemsSkipped += 1; continue }
       if (Array.isArray(raw.children)) queue.push(...raw.children)
       const name = typeof raw.name === 'string' ? raw.name : undefined
-      const range = raw.selectionRange ?? raw.range ?? raw.location?.range
+      const range = raw.selectionRange ?? raw.range ?? raw.location?.targetSelectionRange ?? raw.location?.targetRange ?? raw.location?.range
       let file = currentFile
       if (typeof raw.location?.uri === 'string') {
-        const target = await this.targetFromUri(root, raw.location.uri)
-        if (target === undefined) { skipped += 1; continue }
+        const target = await this.targetFromUri(root, raw.location.uri, exec)
+        if (target === undefined) { invalidItemsSkipped += 1; continue }
         file = displayPath(this.ctx, root, target)
       }
-      if (name === undefined || !validRange(range)) { skipped += 1; continue }
-      items.push({
-        ...rangeItem(file, range),
-        name: name.slice(0, 1_024),
+      if (name === undefined || !validRange(range)) { invalidItemsSkipped += 1; continue }
+      const normalizedName = capUtf8(name, 1_024)
+      const normalizedDetail = typeof raw.detail === 'string' ? capUtf8(raw.detail, 4_096) : undefined
+      if (normalizedName !== name) truncatedFields += 1
+      if (normalizedDetail !== undefined && normalizedDetail !== raw.detail) truncatedFields += 1
+      candidates.push({
+        ...rangeItem(file, range), name: normalizedName,
         ...(typeof raw.kind === 'number' ? { kind: String(raw.kind) } : {}),
-        ...(typeof raw.detail === 'string' ? { detail: raw.detail.slice(0, 4_096) } : {}),
+        ...(normalizedDetail === undefined ? {} : { detail: normalizedDetail }),
       })
     }
-    return { items, skipped }
+    return normalizeLspItems(candidates, invalidItemsSkipped, this.config.maxItems, truncatedFields)
   }
 
-  diagnosticItems(file: string, snapshot: DiagnosticSnapshot | undefined): LspItem[] {
-    if (snapshot === undefined) return []
-    const unique = new Map<string, LspItem>()
+  diagnosticItems(file: string, snapshot: DiagnosticSnapshot | undefined): NormalizedLspItems {
+    const maxItems = Math.min(this.config.maxItems, this.config.maxDiagnostics)
+    if (snapshot === undefined) return normalizeLspItems([], 0, maxItems)
+    const candidates: LspItem[] = []
+    let invalidItemsSkipped = 0
+    let truncatedFields = 0
     for (const raw of snapshot.diagnostics) {
-      if (unique.size >= this.config.maxDiagnostics) break
       const diagnostic = raw as LspDiagnostic
-      if (!validRange(diagnostic.range) || typeof diagnostic.message !== 'string') continue
+      if (!validRange(diagnostic.range) || typeof diagnostic.message !== 'string') { invalidItemsSkipped += 1; continue }
       const severity = typeof diagnostic.severity === 'number' ? severityNames[diagnostic.severity] ?? String(diagnostic.severity) : undefined
-      const item: LspItem = {
-        ...rangeItem(file, diagnostic.range),
-        message: diagnostic.message.slice(0, 4_096),
+      const message = capUtf8(diagnostic.message, 4_096)
+      const rawCode = typeof diagnostic.code === 'string' || typeof diagnostic.code === 'number' ? String(diagnostic.code) : undefined
+      const code = rawCode === undefined ? undefined : capUtf8(rawCode, 256)
+      const source = typeof diagnostic.source === 'string' ? capUtf8(diagnostic.source, 256) : undefined
+      if (message !== diagnostic.message) truncatedFields += 1
+      if (code !== undefined && code !== rawCode) truncatedFields += 1
+      if (source !== undefined && source !== diagnostic.source) truncatedFields += 1
+      candidates.push({
+        ...rangeItem(file, diagnostic.range), message,
         ...(severity === undefined ? {} : { severity }),
-        ...(typeof diagnostic.code === 'string' || typeof diagnostic.code === 'number' ? { code: String(diagnostic.code).slice(0, 256) } : {}),
-        ...(typeof diagnostic.source === 'string' ? { source: diagnostic.source.slice(0, 256) } : {}),
-      }
-      const key = JSON.stringify(item)
-      if (!unique.has(key)) unique.set(key, item)
+        ...(code === undefined ? {} : { code }),
+        ...(source === undefined ? {} : { source }),
+      })
     }
-    const priority: Record<string, number> = { error: 0, warning: 1, information: 2, hint: 3 }
-    return [...unique.values()].sort((a, b) =>
-      (priority[a.severity ?? ''] ?? 4) - (priority[b.severity ?? ''] ?? 4)
-      || a.startLine - b.startLine
-      || a.startColumn - b.startColumn
-      || (a.message ?? '').localeCompare(b.message ?? ''))
+    return normalizeLspItems(candidates, invalidItemsSkipped, maxItems, truncatedFields)
   }
 
-  hoverText(value: unknown): string | undefined {
-    if (value === null || value === undefined || typeof value !== 'object') return undefined
+  hoverText(value: unknown): NormalizedHover {
+    if (value === null || value === undefined || typeof value !== 'object') return { truncated: false }
     const contents = (value as { contents?: unknown }).contents
+    const fence = String.fromCharCode(96).repeat(3)
     const pieces = (Array.isArray(contents) ? contents : [contents]).flatMap(item => {
       if (typeof item === 'string') return [item]
       if (typeof item === 'object' && item !== null && typeof (item as { value?: unknown }).value === 'string') {
-        return [(item as { value: string }).value]
+        const marked = item as { value: string; language?: unknown }
+        return [typeof marked.language === 'string' ? fence + marked.language + '\n' + marked.value + '\n' + fence : marked.value]
       }
       return []
     })
-    const text = pieces.join('\n\n').trim()
-    return text === '' ? undefined : text.slice(0, 16_384)
+    const complete = [...new Set(pieces.map(piece => piece.trim()).filter(Boolean))].sort(compareText).join('\n\n')
+    if (complete === '') return { truncated: false }
+    const cap = 16_384
+    if (Buffer.byteLength(complete, 'utf8') <= cap) return { text: complete, truncated: false }
+    return { text: capUtf8(complete, cap), truncated: true }
   }
 
   async diagnosticsAfterWrite(input: { file: string; text: string; exec: ToolRunContext }): Promise<EditDiagnostics | undefined> {
-    let resolved
-    try {
-      resolved = await resolveWorkspaceFile(this.ctx, input.exec, input.file)
-    } catch {
-      return undefined
-    }
-    let selected
+    const resolved = await resolveWorkspaceFile(this.ctx, input.exec, input.file)
+    let selected: { name: string; config: LspServerConfig }
     try {
       selected = this.selectProfile(input.file, undefined)
-    } catch {
-      return undefined
+    } catch (error) {
+      if (error instanceof CodingToolError && error.code === 'CODING_UNSUPPORTED') return undefined
+      throw error
     }
     const key = this.key(ownerId(input.exec), resolved.root, selected.name)
     const server = this.servers.get(key)
@@ -225,11 +289,12 @@ export class LspManager {
     const diagnostics = this.diagnosticItems(input.file, freshSnapshot)
     return {
       available: freshSnapshot !== undefined,
-      complete: freshSnapshot !== undefined && !freshSnapshot.truncated,
+      complete: freshSnapshot !== undefined && !freshSnapshot.truncated && diagnostics.invalidItemsSkipped === 0 && diagnostics.itemsOmitted === 0 && diagnostics.truncatedFields === 0,
       ...(freshSnapshot === undefined ? { reason: 'fresh versioned diagnostics were not published before the bounded wait expired' } : {}),
-      total: diagnostics.length,
-      errors: diagnostics.filter(item => item.severity === 'error').length,
-      warnings: diagnostics.filter(item => item.severity === 'warning').length,
+      total: freshSnapshot?.totalDiagnostics ?? diagnostics.totalItems,
+      retained: diagnostics.items.length,
+      errors: diagnostics.items.filter(item => item.severity === 'error').length,
+      warnings: diagnostics.items.filter(item => item.severity === 'warning').length,
       fresh: freshSnapshot !== undefined,
     }
   }
@@ -272,6 +337,7 @@ export class LspManager {
     const server = await LanguageServer.start({
       ctx: this.ctx, exec, profile, root, serverConfig, config: this.config,
       approvalRequired: this.approvalRequired,
+      allowWindowsPartialReadOnlyProcessConfinement: this.allowWindowsPartialReadOnlyProcessConfinement,
       lifecycleSignal: this.lifecycle.signal,
       onIdle: value => this.scheduleDisposal(value),
       onFatal: value => this.scheduleDisposal(value),
@@ -299,19 +365,15 @@ export class LspManager {
     return `${owner}\0${String(root.targetKey)}\0${profile}`
   }
 
-  private async targetFromUri(root: FsTarget, uri: string): Promise<FsTarget | undefined> {
+  private async targetFromUri(root: FsTarget, uri: string, exec: ToolRunContext): Promise<FsTarget | undefined> {
     let path
     try {
       path = fileURLToPath(uri)
     } catch {
       return undefined
     }
-    try {
-      const target = await this.ctx.fs.resolve(path, { cwd: this.ctx.fs.processPath(root) })
-      if (!this.ctx.fs.contains(root, target)) return undefined
-      return target
-    } catch {
-      return undefined
-    }
+    const target = await this.ctx.fs.resolve(path, { cwd: this.ctx.fs.processPath(root), signal: exec.signal })
+    if (!this.ctx.fs.contains(root, target)) return undefined
+    return target
   }
 }

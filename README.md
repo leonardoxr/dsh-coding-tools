@@ -33,7 +33,7 @@ For a published or Git install, pin a release or commit instead of a floating br
 
 ## Configuration
 
-An expandable **Coding tools** card appears in **Settings → Plugins → Plugin configuration**. It provides switches for `code_read`, `edit_ranges`, `ast_grep`, and `lsp`, plus separate **Require edit approval** and **Require process-start approval** controls. Approval prompts default on. Advanced limits and language-server plans remain profile configuration. Saved settings persist in DSH's user layer and apply live: disabled tools are unregistered, enabled tools are registered, and process-backed resources are stopped or recreated without restarting DSH Web. Reconfiguration cancels in-flight reads and queries, drains edits that may already have committed, and invalidates existing cursors and `code_read` version tokens.
+An expandable **Coding tools** card appears in **Settings → Plugins → Plugin configuration**. It provides switches for `code_read`, `edit_ranges`, `ast_grep`, and `lsp`, separate **Require edit approval** and **Require process-start approval** controls, and a conspicuously warned native-Windows compatibility opt-in for reduced process isolation. Approval prompts default on. Advanced limits and language-server plans remain profile configuration. Saved settings persist in DSH's user layer and apply live: disabled tools are unregistered, enabled tools are registered, and process-backed resources are stopped or recreated without restarting DSH Web. Reconfiguration cancels in-flight reads and queries, drains edits that may already have committed, and invalidates existing cursors and `code_read` version tokens.
 
 Profile patch layers can replace the inserted row with explicit base configuration:
 
@@ -46,11 +46,14 @@ Profile patch layers can replace the inserted row with explicit base configurati
         approvals:
           editRanges: true
           processStart: true
+        processPolicy:
+          allowWindowsPartialReadOnlyProcessConfinement: false
         codeRead:
           enabled: true
           defaultLines: 200
           maxLines: 2000
           maxBytes: 262144
+          maxFileBytes: 16777216
           snapshotMaxBytes: 67108864
         versionedEdit:
           enabled: true
@@ -85,6 +88,12 @@ Executable paths in configuration must be absolute. Repository files never selec
 
 See [Configuration reference](docs/CONFIGURATION.md).
 
+### Native Windows compatibility
+
+`processPolicy.allowWindowsPartialReadOnlyProcessConfinement` defaults to `false`. When explicitly enabled on native Windows, only `ast_grep` and configured LSP starts may accept DSH's `partial` restricted-token enforcement; `full` remains required on every other host and for every unknown enforcement value. The process policy is still forced to `read-only`, executable plans remain operator-controlled, and all normal bounds and lifecycle cleanup remain active.
+
+This is reduced isolation, not an equivalent Windows implementation of Linux full confinement. Everyone-writable ACLs and NTFS hard links can weaken write isolation, FAT-class targets outside granted roots remain writable, and the backend does not isolate reads, network access, or process visibility. Use it only with trusted repositories and executables.
+
 ## Tool workflow
 
 ### Exact reads and edits
@@ -94,7 +103,7 @@ See [Configuration reference](docs/CONFIGURATION.md).
 3. Call `edit_ranges` with that exact `file`, `version`, and non-overlapping operations.
 4. Under a read-only session, retry the denied call once with `sandbox_permissions: workspace-write` and a sentence in `justification`; sandbox escalation always requires its own one-call approval. Under an already-writable session, the ordinary mutation prompt is required only when `approvals.editRanges` is enabled.
 
-Disabling ordinary edit approval does not widen sandbox policy. The standard DSH escalation fields do, for one call only, and always retain approval; they are advertised only when the mounted filesystem reports sandbox enforcement. A bare filesystem cannot escalate and fails closed under read-only policy. Source-changing operations must refer only to line ranges returned by `code_read` for the same owner, canonical target, and exact version. `append` is the sole observed-range exception, but still requires an observed version. All operations validate before one provider-version-guarded atomic write.
+Disabling ordinary edit approval does not widen sandbox policy. The standard DSH escalation fields do, for one call only, and always retain approval; they are advertised only when the mounted filesystem reports sandbox enforcement. A bare filesystem cannot escalate and fails closed under read-only policy. Source-changing operations must refer only to complete lines present in the canonical byte-bounded `code_read` result for the same owner, canonical target, and exact version. Oversized lines may be reported with an explicitly unobserved preview and continuation offset, but are never authorized for mutation. Because the public host observation event is whole-target rather than range-aware, the plugin publishes it only after accumulated same-version `code_read` pages visibly cover the complete file; paginate to complete coverage before editing. `append` is the sole observed-range exception, but still requires an observed version. All operations validate before one provider-version-guarded atomic write.
 
 Line operation semantics:
 
@@ -103,7 +112,7 @@ Line operation semantics:
 - `insert_before` / `insert_after`: insert line-shaped text using the file's dominant separator
 - `append`: append text, adding one dominant separator when the file lacks a final separator
 
-BOM, existing untouched line endings, and UTF-8 bytes are preserved. Invalid UTF-8 and NUL-bearing binary files fail closed. Successful publication always returns `applied: true`; `intendedVersion` is always identified, while `newVersion` is present only after a verified landed read. `landedExact` and `postWriteWarning` make any post-commit verification or diagnostic problem explicit so callers do not retry a committed write blindly.
+BOM, existing untouched line endings, and UTF-8 bytes are preserved. Invalid UTF-8 and NUL-bearing binary files fail closed. Complete-file read limits are separate from returned-result limits. Successful publication always returns `applied: true`; `intendedVersion` is always identified, while `newVersion` is present only after a verified landed read. `landedExact` and `postWriteWarning` make any post-commit verification or diagnostic problem explicit so callers do not retry a committed write blindly. Diff previews and the complete structured result are UTF-8-byte bounded, with explicit sizes, truncation reasons, and a spill locator when available.
 
 ### Structural search
 
@@ -114,9 +123,9 @@ BOM, existing untouched line endings, and UTF-8 bytes are preserved. Invalid UTF
 - performs a stable, byte-bounded provider read
 - passes that immutable snapshot to ast-grep over stdin, never as a process path
 - enforces result, capture, cursor, output, and time caps
-- asks once for that process launch when `approvals.processStart` is enabled and always forces full read-only DSH confinement
+- asks once for that process launch when `approvals.processStart` is enabled and forces read-only DSH policy; full enforcement remains mandatory unless a trusted operator explicitly enables the native-Windows partial-confinement fallback
 
-Broad directory scans are deliberately gated off. DSH does not currently expose an atomic process read-whitelist/open-handle contract, so passing workspace paths to a later process would leave a read-side TOCTOU race. Incomplete coverage is reported with explicit `limitReasons` or `parseErrors`.
+Broad directory scans are deliberately gated off. DSH does not currently expose an atomic process read-whitelist/open-handle contract, so passing workspace paths to a later process would leave a read-side TOCTOU race. Completed records retained from lossy bounded output may still be returned safely. Matches and parse errors are deduplicated, deterministically sorted, capped, and paged by both item count and rendered/structured UTF-8 bytes. Incomplete coverage is reported with explicit counts, byte ceilings, `limitReasons`, and bounded `parseErrors`.
 
 ### Language servers
 
@@ -124,11 +133,13 @@ Broad directory scans are deliberately gated off. DSH does not currently expose 
 
 The client advertises no edit or command capability. Server requests for `workspace/applyEdit` are explicitly rejected; dynamic capabilities, terminal launch, workspace commands, and unknown server requests never execute. Results outside the session workspace are discarded.
 
-Diagnostics are marked fresh only when a server-supplied version corresponds to the current synchronized document version. Versionless diagnostics are never certified as fresh; they may be returned as stale evidence with incomplete coverage. Diagnostics are deduplicated and ordered error-first.
+Every file-backed action synchronizes the complete stable UTF-8 document under `lsp.maxDocumentBytes`; a source prefix is never presented as a complete document. LSP source limits are independent from `code_read` result limits. Positions are checked against the exact synchronized UTF-16 line, and a supplied file is synchronized before workspace-symbol queries.
+
+Definitions, references, symbols, and diagnostics are normalized, deduplicated, deterministically sorted, capped, and paged by both item count and rendered/structured UTF-8 bytes. Counts identify duplicates, invalid or outside-workspace entries, omitted items, source bytes, and concrete limit reasons. Diagnostics are marked fresh only when a server-supplied version corresponds to the current synchronized document version. Versionless diagnostics are never certified as fresh; they may be returned as stale evidence with incomplete coverage. Diagnostic retention is deduplicated and ordered deterministically with explicit item, byte, and serialization-loss causes.
 
 ## Security
 
-Read [Security model](docs/SECURITY.md) and [Public contract matrix](docs/PUBLIC_CONTRACTS.md). Approval prompts are enabled by default. An operator may explicitly disable ordinary edit and process-start prompts independently; exact-version observation, atomic provider writes, absolute executable plans, bounded execution, and full read-only process confinement remain mandatory. Sandbox escalation approval is never bypassed.
+Read [Security model](docs/SECURITY.md) and [Public contract matrix](docs/PUBLIC_CONTRACTS.md). Approval prompts are enabled by default. An operator may explicitly disable ordinary edit and process-start prompts independently; exact-version observation, atomic provider writes, absolute executable plans, bounded execution, and forced read-only process policy remain mandatory. Full confinement is the default requirement. Native Windows may accept DSH-reported partial enforcement only when `processPolicy.allowWindowsPartialReadOnlyProcessConfinement` is explicitly enabled. Sandbox escalation approval is never bypassed.
 
 ## Development
 

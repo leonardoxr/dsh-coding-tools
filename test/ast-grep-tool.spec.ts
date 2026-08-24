@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { FsTargetKey, FsVersion, type FsTarget } from '@deepseek-ai/dsh-fs'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { Config } from '../src/config.js'
-import { applyAstGrepTool, terminateAndConfirm, withAbort } from '../src/ast/ast-grep-tool.js'
+import { applyAstGrepTool, parseMatch, terminateAndConfirm, withAbort } from '../src/ast/ast-grep-tool.js'
 
 const root: FsTarget = { targetKey: FsTargetKey('root'), displayPath: 'C:\\workspace' }
 const file: FsTarget = { targetKey: FsTargetKey('file'), displayPath: 'C:\\workspace\\sample.ts' }
@@ -50,11 +50,11 @@ describe('ast_grep immutable snapshot execution', () => {
       },
       approval: { request: vi.fn(async () => 'allowed-once') },
       sandboxPolicy: { resolve: vi.fn(() => ({ mode: 'read-only', network: 'restricted' })) },
-      sandbox: { confine: vi.fn((argv: string[]) => ({ argv, enforcement: 'full' })) },
+      sandbox: { confine: vi.fn((argv: string[]) => ({ argv, enforcement: process.platform === 'win32' ? 'partial' : 'full' })) },
     } as unknown as Context
     const config = Config({}).ast
     config.executable = 'C:\\fake\\ast-grep.exe'
-    const dispose = applyAstGrepTool(ctx, config, 8_192, 30_000, 4)
+    const dispose = applyAstGrepTool(ctx, config, 8_192, 30_000, 4, true, true)
     const exec = {
       callId: 'call-ast', signal: new AbortController().signal,
       agent: { session: { id: 'session-a', header: { cwd: 'C:\\workspace' } } },
@@ -64,6 +64,38 @@ describe('ast_grep immutable snapshot execution', () => {
     expect(Buffer.concat(inputChunks).toString('utf8')).toBe('const answer = 42')
     expect(spawnOptions!.argv).toContain('--stdin')
     expect(spawnOptions!.argv).not.toContain(file.displayPath)
+    await dispose()
+  })
+
+  it('never spawns ast-grep under partial enforcement without the explicit opt-in', async () => {
+    let definition: { execute(args: unknown, exec: ToolRunContext): Promise<unknown> } | undefined
+    const spawn = vi.fn()
+    const ctx = {
+      effect(callback: () => unknown) { return callback() },
+      tools: { register(value: typeof definition) { definition = value; return () => undefined } },
+      fs: {
+        lstat: vi.fn(async () => ({ type: 'file', version: FsVersion('v1'), size: 17 })),
+        resolve: vi.fn(async (path: string) => path === 'C:\\workspace' ? root : file),
+        stat: vi.fn(async (target: FsTarget) => ({ type: target.targetKey === root.targetKey ? 'directory' : 'file', version: FsVersion('v1'), size: 17 })),
+        contains: vi.fn(() => true),
+        processPath: vi.fn((target: FsTarget) => target.displayPath),
+        readBytes: vi.fn(async () => Buffer.from('const answer = 42')),
+      },
+      subprocess: { resolveExecutable: vi.fn(async (value: string) => value), spawn },
+      approval: { request: vi.fn() },
+      sandboxPolicy: { resolve: vi.fn(() => ({ mode: 'read-only', network: 'restricted' })) },
+      sandbox: { confine: vi.fn((argv: string[]) => ({ argv, enforcement: 'partial' })) },
+    } as unknown as Context
+    const config = Config({}).ast
+    config.executable = 'C:\\fake\\ast-grep.exe'
+    const dispose = applyAstGrepTool(ctx, config, 8_192, 30_000, 4, false, false)
+    const exec = {
+      callId: 'call-ast-partial-denied', signal: new AbortController().signal,
+      agent: { session: { id: 'session-a', header: { cwd: 'C:\\workspace' } } },
+    } as unknown as ToolRunContext
+    await expect(definition!.execute({ pattern: 'const $A = $B', paths: ['sample.ts'], language: 'ts' }, exec))
+      .rejects.toThrow(/requires full read-only process confinement/u)
+    expect(spawn).not.toHaveBeenCalled()
     await dispose()
   })
 
@@ -88,5 +120,16 @@ describe('ast_grep immutable snapshot execution', () => {
     } as unknown as Parameters<typeof terminateAndConfirm>[0]
     await expect(terminateAndConfirm(stuck)).resolves.toBe(false)
     expect(stuck.terminate).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports preview and capture normalization loss', () => {
+    const single = Object.fromEntries(Array.from({ length: 9 }, (_, index) => ['C' + index, { text: '😀'.repeat(200) }]))
+    const parsed = parseMatch(JSON.stringify({
+      file: 'STDIN', range: { start: { line: 0 }, end: { line: 0 } }, lines: 'x'.repeat(3_000), metaVariables: { single },
+    }), 'sample.ts')
+    expect(parsed.previewTruncated).toBe(true)
+    expect(parsed.captureValuesTruncated).toBe(8)
+    expect(parsed.capturesOmitted).toBe(1)
+    expect(Object.keys(parsed.match.captures)).toHaveLength(8)
   })
 })

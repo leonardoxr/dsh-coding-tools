@@ -1,5 +1,6 @@
 export interface CodingToolsSettings {
   approvals: Record<string, unknown> & { editRanges: boolean; processStart: boolean }
+  processPolicy: Record<string, unknown> & { allowWindowsPartialReadOnlyProcessConfinement: boolean }
   codeRead: Record<string, unknown> & { enabled: boolean }
   versionedEdit: Record<string, unknown> & { enabled: boolean }
   ast: Record<string, unknown> & { grepEnabled: boolean }
@@ -13,6 +14,7 @@ export interface ToolAvailability {
   lsp: boolean
   editApproval: boolean
   processApproval: boolean
+  partialWindowsConfinement: boolean
 }
 
 export type AvailabilityKey = keyof ToolAvailability
@@ -40,14 +42,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function decodeCodingToolsSettings(value: unknown): CodingToolsSettings | undefined {
   if (!isRecord(value)) return undefined
-  const { approvals, codeRead, versionedEdit, ast, lsp } = value
+  const { approvals, processPolicy, codeRead, versionedEdit, ast, lsp } = value
   if (!isRecord(approvals) || typeof approvals.editRanges !== 'boolean' || typeof approvals.processStart !== 'boolean') return undefined
+  if (!isRecord(processPolicy) || typeof processPolicy.allowWindowsPartialReadOnlyProcessConfinement !== 'boolean') return undefined
   if (!isRecord(codeRead) || typeof codeRead.enabled !== 'boolean') return undefined
   if (!isRecord(versionedEdit) || typeof versionedEdit.enabled !== 'boolean') return undefined
   if (!isRecord(ast) || typeof ast.grepEnabled !== 'boolean') return undefined
   if (!isRecord(lsp) || typeof lsp.enabled !== 'boolean') return undefined
   return {
     approvals: { ...approvals, editRanges: approvals.editRanges, processStart: approvals.processStart },
+    processPolicy: { ...processPolicy, allowWindowsPartialReadOnlyProcessConfinement: processPolicy.allowWindowsPartialReadOnlyProcessConfinement },
     codeRead: { ...codeRead, enabled: codeRead.enabled },
     versionedEdit: { ...versionedEdit, enabled: versionedEdit.enabled },
     ast: { ...ast, grepEnabled: ast.grepEnabled },
@@ -63,6 +67,7 @@ export function readAvailability(settings: CodingToolsSettings): ToolAvailabilit
     lsp: settings.lsp.enabled,
     editApproval: settings.approvals.editRanges,
     processApproval: settings.approvals.processStart,
+    partialWindowsConfinement: settings.processPolicy.allowWindowsPartialReadOnlyProcessConfinement,
   }
 }
 
@@ -84,6 +89,7 @@ export function availabilityEquals(left: ToolAvailability, right: ToolAvailabili
     && left.lsp === right.lsp
     && left.editApproval === right.editApproval
     && left.processApproval === right.processApproval
+    && left.partialWindowsConfinement === right.partialWindowsConfinement
 }
 
 export function buildAvailabilityWritePlan(
@@ -98,25 +104,68 @@ export function buildAvailabilityWritePlan(
   const writes: SettingsWrite[] = []
   const codeRead = { ...settings.codeRead, enabled: target.codeRead }
   const versionedEdit = { ...settings.versionedEdit, enabled: target.versionedEdit }
+  const tighteningEditApproval = !current.editApproval && target.editApproval
+  const tighteningProcessApproval = !current.processApproval && target.processApproval
+  const weakeningEditApproval = current.editApproval && !target.editApproval
+  const weakeningProcessApproval = current.processApproval && !target.processApproval
 
-  // Keep every intermediate Host state valid while each revision-fenced field
-  // write lands independently.
+  // Settings fields commit as separate revisions. Tightening approval must land
+  // before enabling protected tools; opt-outs land only after those tools have
+  // reached their target state. Mixed approval changes therefore write the
+  // nested approvals field twice, preserving the still-tightened value between.
+  if (tighteningEditApproval || tighteningProcessApproval) {
+    writes.push({
+      field: 'approvals',
+      value: {
+        ...settings.approvals,
+        editRanges: tighteningEditApproval ? true : current.editApproval,
+        processStart: tighteningProcessApproval ? true : current.processApproval,
+      },
+    })
+  }
+
+  // Remove reduced isolation and disable protected features before any opt-out.
+  if (current.partialWindowsConfinement && !target.partialWindowsConfinement) {
+    writes.push({
+      field: 'processPolicy',
+      value: { ...settings.processPolicy, allowWindowsPartialReadOnlyProcessConfinement: false },
+    })
+  }
   if (current.versionedEdit && !target.versionedEdit) {
     writes.push({ field: 'versionedEdit', value: versionedEdit })
   }
-  if (current.codeRead !== target.codeRead) {
+  if (current.codeRead && !target.codeRead) {
+    writes.push({ field: 'codeRead', value: codeRead })
+  }
+  if (current.astGrep && !target.astGrep) {
+    writes.push({ field: 'ast', value: { ...settings.ast, grepEnabled: false } })
+  }
+  if (current.lsp && !target.lsp) {
+    writes.push({ field: 'lsp', value: { ...settings.lsp, enabled: false } })
+  }
+
+  // Enable dependencies and protected features only after approval tightening.
+  if (!current.codeRead && target.codeRead) {
     writes.push({ field: 'codeRead', value: codeRead })
   }
   if (!current.versionedEdit && target.versionedEdit) {
     writes.push({ field: 'versionedEdit', value: versionedEdit })
   }
-  if (current.astGrep !== target.astGrep) {
-    writes.push({ field: 'ast', value: { ...settings.ast, grepEnabled: target.astGrep } })
+  if (!current.astGrep && target.astGrep) {
+    writes.push({ field: 'ast', value: { ...settings.ast, grepEnabled: true } })
   }
-  if (current.lsp !== target.lsp) {
-    writes.push({ field: 'lsp', value: { ...settings.lsp, enabled: target.lsp } })
+  if (!current.lsp && target.lsp) {
+    writes.push({ field: 'lsp', value: { ...settings.lsp, enabled: true } })
   }
-  if (current.editApproval !== target.editApproval || current.processApproval !== target.processApproval) {
+
+  // Reduced isolation and approval opt-outs are the final weakening changes.
+  if (!current.partialWindowsConfinement && target.partialWindowsConfinement) {
+    writes.push({
+      field: 'processPolicy',
+      value: { ...settings.processPolicy, allowWindowsPartialReadOnlyProcessConfinement: true },
+    })
+  }
+  if (weakeningEditApproval || weakeningProcessApproval) {
     writes.push({
       field: 'approvals',
       value: { ...settings.approvals, editRanges: target.editApproval, processStart: target.processApproval },
@@ -127,14 +176,17 @@ export function buildAvailabilityWritePlan(
 
 function availabilityAfterWrite(
   current: ToolAvailability,
-  field: SettingsField,
-  target: ToolAvailability,
+  write: SettingsWrite,
 ): ToolAvailability {
-  if (field === 'codeRead') return { ...current, codeRead: target.codeRead }
-  if (field === 'versionedEdit') return { ...current, versionedEdit: target.versionedEdit }
-  if (field === 'ast') return { ...current, astGrep: target.astGrep }
-  if (field === 'lsp') return { ...current, lsp: target.lsp }
-  return { ...current, editApproval: target.editApproval, processApproval: target.processApproval }
+  if (write.field === 'codeRead') return { ...current, codeRead: (write.value as CodingToolsSettings['codeRead']).enabled }
+  if (write.field === 'versionedEdit') return { ...current, versionedEdit: (write.value as CodingToolsSettings['versionedEdit']).enabled }
+  if (write.field === 'ast') return { ...current, astGrep: (write.value as CodingToolsSettings['ast']).grepEnabled }
+  if (write.field === 'lsp') return { ...current, lsp: (write.value as CodingToolsSettings['lsp']).enabled }
+  if (write.field === 'processPolicy') {
+    return { ...current, partialWindowsConfinement: (write.value as CodingToolsSettings['processPolicy']).allowWindowsPartialReadOnlyProcessConfinement }
+  }
+  const approvals = write.value as CodingToolsSettings['approvals']
+  return { ...current, editApproval: approvals.editRanges, processApproval: approvals.processStart }
 }
 
 export async function saveAvailability(
@@ -151,7 +203,7 @@ export async function saveAvailability(
   }
 
   let expected = readAvailability(initial.value)
-  for (let attempt = 0; attempt <= 5; attempt += 1) {
+  for (let attempt = 0; attempt <= 7; attempt += 1) {
     const snapshot = attempt === 0 ? initial : scope.getSnapshot()
     if (snapshot.status !== 'ready' || snapshot.value === undefined) {
       throw new Error('coding-tools settings became unavailable while saving')
@@ -167,7 +219,7 @@ export async function saveAvailability(
     const write = buildAvailabilityWritePlan(snapshot.value, target)[0]
     if (write === undefined) return
     await scope.set(write.field, write.value)
-    expected = availabilityAfterWrite(expected, write.field, target)
+    expected = availabilityAfterWrite(expected, write)
   }
   throw new Error('coding-tools availability save exceeded its bounded write plan')
 }

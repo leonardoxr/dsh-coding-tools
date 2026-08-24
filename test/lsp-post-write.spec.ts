@@ -21,7 +21,7 @@ describe('post-write diagnostic freshness', () => {
     } as unknown as Context
     const all = Config({})
     all.lsp.servers.fake = { command: 'C:\\fake\\server.exe', args: [], extensions: ['.ts'], languageId: 'typescript', env: {} }
-    const manager = new LspManager(ctx, all.lsp, all.codeRead)
+    const manager = new LspManager(ctx, all.lsp)
     const latestDiagnostics = vi.fn(() => ({
       uri: 'file:///sample.ts', version: 1, sequence: 1, versioned: false, bytes: 20, truncated: false,
       diagnostics: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, message: 'stale', severity: 1 }],

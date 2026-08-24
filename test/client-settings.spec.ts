@@ -18,12 +18,17 @@ function settings(overrides: Partial<{
   lsp: boolean
   editApproval: boolean
   processApproval: boolean
+  partialWindowsConfinement: boolean
 }> = {}): CodingToolsSettings {
   return {
     approvals: {
       editRanges: overrides.editApproval ?? true,
       processStart: overrides.processApproval ?? true,
       auditLabel: 'preserve-me',
+    },
+    processPolicy: {
+      allowWindowsPartialReadOnlyProcessConfinement: overrides.partialWindowsConfinement ?? false,
+      policyLabel: 'preserve-policy',
     },
     codeRead: { enabled: overrides.codeRead ?? true, maxLines: 2_000 },
     versionedEdit: { enabled: overrides.versionedEdit ?? true, maxEdits: 128 },
@@ -79,10 +84,15 @@ describe('client coding-tools settings card', () => {
     expect(decodeCodingToolsSettings(null)).toBeUndefined()
     expect(decodeCodingToolsSettings({
       approvals: { editRanges: true, processStart: true },
+      processPolicy: { allowWindowsPartialReadOnlyProcessConfinement: false },
       codeRead: { enabled: true },
       versionedEdit: { enabled: true },
       ast: { grepEnabled: true },
       lsp: { enabled: 'yes' },
+    })).toBeUndefined()
+    expect(decodeCodingToolsSettings({
+      ...settings(),
+      processPolicy: { allowWindowsPartialReadOnlyProcessConfinement: 'yes' },
     })).toBeUndefined()
   })
 
@@ -95,6 +105,7 @@ describe('client coding-tools settings card', () => {
       lsp: true,
       editApproval: true,
       processApproval: true,
+      partialWindowsConfinement: false,
     })
 
     const disabled = readAvailability(settings({ codeRead: false, versionedEdit: false }))
@@ -105,6 +116,7 @@ describe('client coding-tools settings card', () => {
       lsp: true,
       editApproval: true,
       processApproval: true,
+      partialWindowsConfinement: false,
     })
   })
 
@@ -133,6 +145,7 @@ describe('client coding-tools settings card', () => {
       lsp: true,
       editApproval: true,
       processApproval: true,
+      partialWindowsConfinement: false,
     })).toThrow('edit_ranges requires code_read')
 
     const plan = buildAvailabilityWritePlan(settings(), {
@@ -142,6 +155,7 @@ describe('client coding-tools settings card', () => {
       lsp: false,
       editApproval: true,
       processApproval: true,
+      partialWindowsConfinement: false,
     })
     expect(plan).toEqual([
       { field: 'ast', value: { grepEnabled: false, maxMatches: 500 } },
@@ -181,6 +195,113 @@ describe('client coding-tools settings card', () => {
       field: 'approvals',
       value: { editRanges: false, processStart: false, auditLabel: 'preserve-me' },
     }])
+  })
+
+  it('writes the Windows compatibility opt-in separately and preserves advanced policy fields', () => {
+    const current = settings()
+    const target = stageAvailability(readAvailability(current), 'partialWindowsConfinement', true)
+    expect(buildAvailabilityWritePlan(current, target)).toEqual([{
+      field: 'processPolicy',
+      value: { allowWindowsPartialReadOnlyProcessConfinement: true, policyLabel: 'preserve-policy' },
+    }])
+  })
+
+  it('completes the maximum six-field live write plan within its fixed bound', async () => {
+    let value = settings()
+    let revision = 20
+    const fields: string[] = []
+    const scope: AvailabilitySettingsScope = {
+      getSnapshot: () => ({ status: 'ready', value, revision }),
+      set: async (field, next) => {
+        fields.push(field)
+        value = { ...value, [field]: next as CodingToolsSettings[keyof CodingToolsSettings] }
+        revision += 1
+      },
+    }
+    let target = stageAvailability(readAvailability(value), 'codeRead', false)
+    target = stageAvailability(target, 'astGrep', false)
+    target = stageAvailability(target, 'lsp', false)
+    target = stageAvailability(target, 'partialWindowsConfinement', true)
+    target = stageAvailability(target, 'editApproval', false)
+    target = stageAvailability(target, 'processApproval', false)
+    await saveAvailability(scope, target, 20)
+    expect(fields).toEqual(['versionedEdit', 'codeRead', 'ast', 'lsp', 'processPolicy', 'approvals'])
+    expect(readAvailability(value)).toEqual(target)
+  })
+
+  it('completes the seven-write mixed tightening and opt-out plan within its bound', async () => {
+    let value = settings({ editApproval: false, processApproval: true })
+    let revision = 25
+    const fields: string[] = []
+    const scope: AvailabilitySettingsScope = {
+      getSnapshot: () => ({ status: 'ready', value, revision }),
+      set: async (field, next) => {
+        fields.push(field)
+        value = { ...value, [field]: next as CodingToolsSettings[keyof CodingToolsSettings] }
+        revision += 1
+      },
+    }
+    let target = stageAvailability(readAvailability(value), 'codeRead', false)
+    target = stageAvailability(target, 'astGrep', false)
+    target = stageAvailability(target, 'lsp', false)
+    target = stageAvailability(target, 'partialWindowsConfinement', true)
+    target = stageAvailability(target, 'editApproval', true)
+    target = stageAvailability(target, 'processApproval', false)
+    await saveAvailability(scope, target, 25)
+    expect(fields).toEqual(['approvals', 'versionedEdit', 'codeRead', 'ast', 'lsp', 'processPolicy', 'approvals'])
+    expect(readAvailability(value)).toEqual(target)
+  })
+
+  it('commits approval tightening before protected tools and reduced isolation', () => {
+    const current = settings({
+      codeRead: false, versionedEdit: false, astGrep: false, lsp: false,
+      editApproval: false, processApproval: false, partialWindowsConfinement: false,
+    })
+    let target = readAvailability(current)
+    target = stageAvailability(target, 'versionedEdit', true)
+    target = stageAvailability(target, 'astGrep', true)
+    target = stageAvailability(target, 'lsp', true)
+    target = stageAvailability(target, 'partialWindowsConfinement', true)
+    target = stageAvailability(target, 'editApproval', true)
+    target = stageAvailability(target, 'processApproval', true)
+    const plan = buildAvailabilityWritePlan(current, target)
+    expect(plan.map(write => write.field)).toEqual(['approvals', 'codeRead', 'versionedEdit', 'ast', 'lsp', 'processPolicy'])
+    expect(plan[0]?.value).toMatchObject({ editRanges: true, processStart: true })
+  })
+
+  it('splits mixed approval tightening and opt-out around protected tool changes', () => {
+    const current = settings({ versionedEdit: false, astGrep: true, editApproval: false, processApproval: true })
+    let target = readAvailability(current)
+    target = stageAvailability(target, 'versionedEdit', true)
+    target = stageAvailability(target, 'astGrep', false)
+    target = stageAvailability(target, 'editApproval', true)
+    target = stageAvailability(target, 'processApproval', false)
+    const plan = buildAvailabilityWritePlan(current, target)
+    expect(plan.map(write => write.field)).toEqual(['approvals', 'ast', 'versionedEdit', 'approvals'])
+    expect(plan[0]?.value).toMatchObject({ editRanges: true, processStart: true })
+    expect(plan.at(-1)?.value).toMatchObject({ editRanges: true, processStart: false })
+  })
+
+  it('leaves a security-tightened prefix when a later reduced-isolation write fails', async () => {
+    let value = settings({ astGrep: false, processApproval: false, partialWindowsConfinement: false })
+    let revision = 30
+    const scope: AvailabilitySettingsScope = {
+      getSnapshot: () => ({ status: 'ready', value, revision }),
+      set: async (field, next) => {
+        if (field === 'processPolicy') throw new Error('synthetic policy write failure')
+        value = { ...value, [field]: next as CodingToolsSettings[keyof CodingToolsSettings] }
+        revision += 1
+      },
+    }
+    let target = stageAvailability(readAvailability(value), 'astGrep', true)
+    target = stageAvailability(target, 'processApproval', true)
+    target = stageAvailability(target, 'partialWindowsConfinement', true)
+    await expect(saveAvailability(scope, target, 30)).rejects.toThrow(/synthetic policy write failure/u)
+    expect(readAvailability(value)).toMatchObject({
+      astGrep: true,
+      processApproval: true,
+      partialWindowsConfinement: false,
+    })
   })
 
   it('rejects a stale draft before writing', async () => {

@@ -5,6 +5,8 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { fail, throwIfAborted } from '../errors.js'
 import { ownerId } from './workspace-authority.js'
 
+const HOST_PLATFORM: NodeJS.Platform = process.platform
+
 export interface ReadOnlyProcessRequest {
   toolName: string
   executable: string
@@ -18,6 +20,7 @@ export interface ReadOnlyProcessRequest {
   signal?: AbortSignal
   maxOutputBytes: number
   approvalRequired?: boolean
+  allowWindowsPartialReadOnlyProcessConfinement?: boolean
 }
 
 export interface ApprovedProcessPlan {
@@ -27,6 +30,20 @@ export interface ApprovedProcessPlan {
   timeoutMs: number
   maxOutputBytes: number
   originalExecutable: string
+  confinement: 'full' | 'partial'
+}
+
+export function acceptsReadOnlyConfinement(input: {
+  enforcement: unknown
+  allowWindowsPartialReadOnlyProcessConfinement: boolean
+  policyMode: unknown
+  platform: NodeJS.Platform
+}): boolean {
+  if (input.policyMode !== 'read-only') return false
+  if (input.enforcement === 'full') return true
+  return input.enforcement === 'partial'
+    && input.allowWindowsPartialReadOnlyProcessConfinement
+    && input.platform === 'win32'
 }
 
 function planSummary(argv: readonly string[]): string {
@@ -47,6 +64,28 @@ export async function approveReadOnlyProcess(
   if (agent === undefined) fail(`${request.toolName} requires a live agent for process policy`, 'CODING_UNSUPPORTED')
   const executable = await ctx.subprocess.resolveExecutable(request.executable, request.env, signal)
   const originalArgv = [executable, ...request.args]
+  throwIfAborted(signal)
+
+  const resolved = ctx.sandboxPolicy.resolve({ session: agent.session, mode: 'read-only' })
+  if (resolved.mode !== 'read-only') {
+    fail(`${request.toolName} could not force read-only process policy`, 'CODING_WORKSPACE_DENIED')
+  }
+  const policy: SandboxPolicy = { ...resolved, mode: 'read-only' }
+  const confined = ctx.sandbox.confine(originalArgv, policy)
+  const allowPartial = request.allowWindowsPartialReadOnlyProcessConfinement === true
+  if (!acceptsReadOnlyConfinement({
+    enforcement: confined.enforcement,
+    allowWindowsPartialReadOnlyProcessConfinement: allowPartial,
+    policyMode: policy.mode,
+    platform: HOST_PLATFORM,
+  })) {
+    const optInHint = HOST_PLATFORM === 'win32' && confined.enforcement === 'partial'
+      ? '; a trusted operator may explicitly enable processPolicy.allowWindowsPartialReadOnlyProcessConfinement with reduced isolation'
+      : ''
+    fail(`${request.toolName} requires full read-only process confinement${optInHint}`, 'CODING_WORKSPACE_DENIED')
+  }
+  const confinement = confined.enforcement === 'full' ? 'full' : 'partial'
+
   if (request.approvalRequired !== false) {
     const decision = await ctx.approval.request({
       agent,
@@ -60,6 +99,9 @@ export async function approveReadOnlyProcess(
         `Environment allowlist: ${Object.keys(request.env).sort().join(', ') || '(none)'}.`,
         `${request.timeoutLabel ?? 'Execution timeout'}: ${request.timeoutMs} ms; output cap: ${request.maxOutputBytes} bytes.`,
         ...(request.lifetime === undefined ? [] : [`Lifetime: ${request.lifetime}.`]),
+        ...(confinement === 'partial'
+          ? ['SECURITY WARNING: this launch will use operator-approved partial Windows restricted-token confinement; writable-by-Everyone and NTFS hard-link edge cases are not fully isolated, and FAT-class targets outside granted roots remain writable.']
+          : []),
         `Exact argv: ${planSummary(originalArgv)}`,
       ].join(' '),
     })
@@ -68,15 +110,6 @@ export async function approveReadOnlyProcess(
     }
   }
   throwIfAborted(signal)
-  const resolved = ctx.sandboxPolicy.resolve({ session: agent.session, mode: 'read-only' })
-  if (resolved.mode !== 'read-only') {
-    fail(`${request.toolName} could not force read-only process policy`, 'CODING_WORKSPACE_DENIED')
-  }
-  const policy: SandboxPolicy = { ...resolved, mode: 'read-only' }
-  const confined = ctx.sandbox.confine(originalArgv, policy)
-  if (confined.enforcement !== 'full') {
-    fail(`${request.toolName} requires full read-only process confinement`, 'CODING_WORKSPACE_DENIED')
-  }
   return {
     argv: confined.argv,
     cwd: request.cwd,
@@ -84,5 +117,6 @@ export async function approveReadOnlyProcess(
     timeoutMs: request.timeoutMs,
     maxOutputBytes: request.maxOutputBytes,
     originalExecutable: executable,
+    confinement,
   }
 }

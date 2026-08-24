@@ -28,6 +28,7 @@ export const styles = `
 .dct-toggle[data-checked=true] .dct-knob{transform:translateX(16px)}
 .dct-status{color:var(--dsw-alias-label-tertiary);margin:12px 0;font-size:12px;line-height:1.5}
 .dct-error{min-width:0;color:var(--dsw-alias-label-error);flex:1;margin:0;font-size:12px;line-height:1.5}
+.dct-warning{margin:2px 0 12px;padding:9px 11px;border:1px solid var(--dsw-alias-label-error);border-radius:8px;color:var(--dsw-alias-label-error);font-size:12px;line-height:1.5}
 .dct-footer{border-top:1px solid var(--dsw-alias-border-l2);display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:12px 0 4px}
 .dct-button{appearance:none;font:inherit;cursor:pointer;border:1px solid transparent;border-radius:8px;padding:5px 14px;font-size:13px;line-height:1.5}
 .dct-discard{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);background:transparent}

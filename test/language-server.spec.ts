@@ -50,7 +50,7 @@ describe('persistent language server lifecycle', () => {
       },
       approval: { request: approval },
       sandboxPolicy: { resolve: vi.fn(() => ({ mode: 'read-only', network: 'restricted' })) },
-      sandbox: { confine: vi.fn((argv: string[]) => ({ argv, enforcement: 'full' })) },
+      sandbox: { confine: vi.fn((argv: string[]) => ({ argv, enforcement: process.platform === 'win32' ? 'partial' : 'full' })) },
     } as unknown as Context
     const all = Config({})
     all.lsp.maxOpenDocuments = 1
@@ -62,6 +62,7 @@ describe('persistent language server lifecycle', () => {
     const lifecycle = new AbortController()
     const server = await LanguageServer.start({
       ctx, exec, profile: 'fake', root, lifecycleSignal: lifecycle.signal, config: all.lsp,
+      approvalRequired: true, allowWindowsPartialReadOnlyProcessConfinement: true,
       serverConfig: { command: 'C:\\fake\\server.exe', args: [], extensions: ['.ts'], languageId: 'typescript', env: {} },
       onIdle: vi.fn(), onFatal: vi.fn(),
     })
@@ -69,6 +70,10 @@ describe('persistent language server lifecycle', () => {
     const editResponse = clientMessages.find(message => message.id === 100)
     expect(editResponse?.result).toMatchObject({ applied: false })
     expect(String(approval.mock.calls[0]?.[0]?.reason)).toContain('Lifetime: persistent')
+    if (process.platform === 'win32') {
+      expect(String(approval.mock.calls[0]?.[0]?.reason)).toContain('SECURITY WARNING')
+      expect(String(approval.mock.calls[0]?.[0]?.reason)).toContain('FAT-class targets outside granted roots remain writable')
+    }
     const firstTarget: FsTarget = { targetKey: FsTargetKey('first'), displayPath: 'C:\\workspace\\first.ts' }
     const secondTarget: FsTarget = { targetKey: FsTargetKey('second'), displayPath: 'C:\\workspace\\second.ts' }
     await server.syncDocument({ target: firstTarget, text: 'const first = 1', digest: 'first' })
@@ -78,6 +83,32 @@ describe('persistent language server lifecycle', () => {
     expect(server.dispose()).toBe(first)
     await first
     expect(terminate).toHaveBeenCalled()
+  })
+
+  it('never spawns an LSP server under partial enforcement without the explicit opt-in', async () => {
+    const root: FsTarget = { targetKey: FsTargetKey('root'), displayPath: 'C:\\workspace' }
+    const spawn = vi.fn()
+    const ctx = {
+      fs: { processPath: () => 'C:\\workspace', fileUrl: () => 'file:///C:/workspace' },
+      subprocess: { resolveExecutable: vi.fn(async (value: string) => value), spawn },
+      approval: { request: vi.fn() },
+      sandboxPolicy: { resolve: vi.fn(() => ({ mode: 'read-only', network: 'restricted' })) },
+      sandbox: { confine: vi.fn((argv: string[]) => ({ argv, enforcement: 'partial' })) },
+    } as unknown as Context
+    const all = Config({})
+    const exec = {
+      callId: 'call-lsp-partial-denied', signal: new AbortController().signal,
+      agent: { session: { id: 'session-a', header: { cwd: 'C:\\workspace' } } },
+    } as unknown as ToolRunContext
+    await expect(LanguageServer.start({
+      ctx, exec, profile: 'fake', root,
+      serverConfig: { command: 'C:\\fake\\server.exe', args: [], extensions: ['.ts'], languageId: 'typescript', env: {} },
+      config: all.lsp,
+      approvalRequired: false, allowWindowsPartialReadOnlyProcessConfinement: false,
+      lifecycleSignal: new AbortController().signal,
+      onIdle: vi.fn(), onFatal: vi.fn(),
+    })).rejects.toThrow(/requires full read-only process confinement/u)
+    expect(spawn).not.toHaveBeenCalled()
   })
 
   it('surfaces non-quiescence when startup protocol pipes are missing', async () => {
@@ -108,6 +139,7 @@ describe('persistent language server lifecycle', () => {
       ctx, exec, profile: 'fake', root,
       serverConfig: { command: 'C:\\fake\\server.exe', args: [], extensions: ['.ts'], languageId: 'typescript', env: {} },
       config: all.lsp,
+      approvalRequired: true, allowWindowsPartialReadOnlyProcessConfinement: false,
       lifecycleSignal: new AbortController().signal,
       onIdle: vi.fn(), onFatal: vi.fn(),
     })).rejects.toThrow(/did not quiesce/iu)

@@ -76,20 +76,20 @@ async function mountToolRuntime(ctx: Context, active: PluginConfig): Promise<Mou
         active.cursorTtlMs,
         active.maxCursors,
         active.approvals.processStart,
+        active.processPolicy.allowWindowsPartialReadOnlyProcessConfinement,
         generation,
         mount,
       )
     }
 
     const lspManager = active.lsp.enabled
-      ? new LspManager(ctx, active.lsp, active.codeRead, active.approvals.processStart)
+      ? new LspManager(ctx, active.lsp, active.approvals.processStart, active.processPolicy.allowWindowsPartialReadOnlyProcessConfinement)
       : undefined
     if (lspManager !== undefined) {
       resources.push(() => lspManager.dispose())
       applyLspTool(
         ctx,
         active.lsp,
-        active.codeRead,
         active.inlineMaxBytes,
         active.cursorTtlMs,
         active.maxCursors,
